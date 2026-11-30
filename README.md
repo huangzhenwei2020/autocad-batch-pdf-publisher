@@ -8,11 +8,11 @@
 
 ## 唯一正确的编译与安装入口
 
-从 GitHub 拉取后，不要运行仓库根目录或旧安装包中的 DLL/EXE。执行：
+从 GitHub 拉取后，不要运行仓库根目录或旧安装包中的 DLL/EXE。使用 PowerShell 7 执行：
 
 ```powershell
 git pull --ff-only
-powershell -ExecutionPolicy Bypass -File .\build\Build-Release.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\Build-Release.ps1
 ```
 
 然后只运行 `dist\WanLuoArchitectureTools\万落建筑工具启动器.exe`。脚本每次都会清空旧发布目录并从当前提交重新编译，同时用 `build-info.json` 记录提交号和文件哈希。环境要求、版本分组、验证及清理方法见 [从 GitHub 构建与安装最新版本](docs/BUILD_AND_INSTALL.md)。

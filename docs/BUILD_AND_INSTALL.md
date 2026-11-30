@@ -4,21 +4,30 @@
 
 ## 1. 拉取最新代码
 
-关闭 AutoCAD 后，在仓库目录执行：
+在另一台 Windows 电脑首次接收时，从 GitHub 克隆 `main`：
 
 ```powershell
-git pull --ff-only
-git status --short
+git clone --branch main https://github.com/huangzhenwei2020/autocad-batch-pdf-publisher.git
+Set-Location autocad-batch-pdf-publisher
 ```
 
-正式发布前，`git status --short` 应为空。若有本地修改，先确认、提交或备份，不要直接覆盖。
+已有仓库时，先检查本地改动，再更新 `main`：
+
+```powershell
+git status --short
+git switch main
+git pull --ff-only origin main
+```
+
+正式发布前，`git status --short` 应为空。有本地修改时先确认其归属，再更新。接续开发先读 [建筑模型当前开发上下文](CURRENT_BUILDING_MODEL_CONTEXT.md)，首次构建继续按本文配置环境。GitHub 同步的是源码与项目说明。用户图纸、模型、个人图库、本机配置、SDK 和发布结果在各电脑本地管理。
 
 ## 2. 编译环境
 
 需要：
 
-- Visual Studio Build Tools（含 MSBuild）。
-- 独立 CAD 内核和读图诊断引擎使用 C++20，需要 Visual Studio 的 x64 C++ 工具及 CMake 组件。
+- PowerShell 7（`pwsh`）。
+- Visual Studio 2022 或 2026 Build Tools（含 MSBuild）。
+- 独立 CAD 内核、读图诊断引擎和测试夹具使用 C++20，需要 Visual Studio 的 x64 C++ 工具及所附 CMake。三个构建脚本按检测到的 Visual Studio 版本选择相应的 CMake 生成器。
 - .NET Framework 4.8 或 4.8.1 Targeting Pack。
 - 编译 AutoCAD 2025–2026（R25）时需要 .NET 8 SDK。
 - 独立 WPF 工作台和三维编辑器使用 .NET 8 SDK 发布为自包含 Windows x64 程序。
@@ -29,19 +38,19 @@ git status --short
 ## 3. 唯一发布命令
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build\Build-Release.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\Build-Release.ps1
 ```
 
 脚本默认编译本机能提供 SDK 的全部 AutoCAD API 代际。也可以明确指定：
 
 ```powershell
-.\build\Build-Release.ps1 -Bands R24,R25
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\Build-Release.ps1 -Bands R24,R25
 ```
 
 本机装有 AutoCAD 2022 时，R24 默认使用它的 API；没有 2022 时使用已安装的最新 R24 API。要明确指定 AutoCAD 2022，可执行：
 
 ```powershell
-.\build\Build-Release.ps1 -Bands R24,R25 -R24AutoCadYear 2022
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\Build-Release.ps1 -Bands R24,R25 -R24AutoCadYear 2022
 ```
 
 指定的 AutoCAD 版本必须已安装；该参数只选择编译引用，运行仍需在目标 CAD 版本中验证。
@@ -49,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File .\build\Build-Release.ps1
 正式用户包需要同时携带免安装 Python 的 PaddleOCR 增强组件时执行：
 
 ```powershell
-.\build\Build-Release.ps1 -Bands R24,R25 -IncludePaddleOcr
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\build\Build-Release.ps1 -Bands R24,R25 -IncludePaddleOcr
 ```
 
 该组件约 650 MB，只在发布根目录 `OcrEngine` 保存一份，不会在 R24/R25 目录中重复。构建机需要先按 `LineVisionPaddleOcrWorker\README.md` 准备固定版本的隔离构建环境和模型；用户电脑不需要 Python，也不会在识别时临时下载模型。
@@ -114,7 +123,7 @@ Get-Content .\dist\WanLuoArchitectureTools\build-info.json
 
 ## 5. 安装与更新
 
-1. 关闭全部 AutoCAD/天正进程，避免旧 DLL 被占用。
+1. 保存并关闭 AutoCAD／天正、Studio 和万落建筑工具启动器，包括启动器的后台同步进程。更新时使用原安装目录。
 2. 运行 `dist\WanLuoArchitectureTools\万落建筑工具启动器.exe`。
 3. 选择检测到的 AutoCAD 或“天正产品 + AutoCAD”组合。
 4. 便携使用时直接从发布目录加载；选择永久安装时，启动器更新 AutoCAD 的 ApplicationPlugins 包。

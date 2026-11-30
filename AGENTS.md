@@ -15,8 +15,11 @@ design-document workflows, especially manual CAD-plan export/import.
   Part thumbnails must depict actual geometry, not placeholder boxes.
 - Applied edits survive Esc; Ctrl+Z is undo. A grip drop commits without an extra
   Enter/Space. During opening movement, right-click centers along the wall.
-- Do not overwrite a running CAD or model program. Save/close confirmation and
-  a process check precede installation; back up and update the original directory.
+- After building and verifying a change, update the original installation by default
+  unless the user requests otherwise. Check CAD, Studio, and launcher processes
+  before updating. If any are running, ask the user to save and close them and
+  check again. Never overwrite files in use.
+  Do not retain old installation versions or installation backup directories.
 - Never include user DWGs, model projects, local settings, credentials, `.artifacts`,
   `.tools`, or `dist` in a source/context upload without a specific request.
 - Build/install guidance: `docs/BUILD_AND_INSTALL.md`. Release entry point:
@@ -24,5 +27,5 @@ design-document workflows, especially manual CAD-plan export/import.
   checks use a disposable drawing and temporary side database.
 - Before starting any CAD-hosted plugin test (including Core Console), ask the
   user first. Use AutoCAD 2022 only; AutoCAD 2024 is currently unavailable.
-  Deliver by backing up and updating the original installation, not separate
-  installed test versions. Source builds and non-CAD unit checks may continue.
+  Deliver by updating the original installation, without a separate installed
+  test version. Source builds and non-CAD unit checks may continue.

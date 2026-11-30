@@ -134,16 +134,17 @@ namespace BatchPdfPublisher.Services
         /// </summary>
         public static bool TryInsertNativeTitle(Database database, BlockTableRecord space, Transaction transaction, Point3d center, string title, int drawingScale, double targetWidth, DoorWindowElevationMetadata metadata = null)
         {
-            return TryInsertNativeTitleCore(database, space, transaction, center, title, drawingScale, targetWidth, metadata, null);
+            return TryInsertNativeTitleCore(database, space, transaction, center, title, drawingScale, targetWidth, metadata, null, ObjectId.Null);
         }
 
-        internal static bool TryInsertVerifiedNativeTitle(Database database, ObjectId spaceId, Extents3d area, string title, int scale)
+        internal static bool TryInsertVerifiedNativeTitle(Database database, ObjectId spaceId, Extents3d area, string title, int scale,
+            ObjectId templateId)
         {
             using (var tr = database.TransactionManager.StartTransaction())
             {
                 var space = (BlockTableRecord)tr.GetObject(spaceId, OpenMode.ForWrite);
                 var center = area.MinPoint + (area.MaxPoint - area.MinPoint) / 2;
-                if (!TryInsertNativeTitleCore(database, space, tr, center, title, scale, area.MaxPoint.X - area.MinPoint.X, null, area))
+                if (!TryInsertNativeTitleCore(database, space, tr, center, title, scale, area.MaxPoint.X - area.MinPoint.X, null, area, templateId))
                     return false;
                 tr.Commit();
                 return true;
@@ -151,12 +152,14 @@ namespace BatchPdfPublisher.Services
         }
 
         private static bool TryInsertNativeTitleCore(Database database, BlockTableRecord space, Transaction transaction,
-            Point3d center, string title, int drawingScale, double targetWidth, DoorWindowElevationMetadata metadata, Extents3d? area)
+            Point3d center, string title, int drawingScale, double targetWidth, DoorWindowElevationMetadata metadata, Extents3d? area,
+            ObjectId templateId)
         {
             if (database == null || space == null || transaction == null) return false;
             try
             {
-                var template = FindDrawingNameTemplate(database, transaction);
+                if (templateId.IsNull) templateId = FindDrawingNameTemplateId(database, transaction);
+                var template = templateId.IsNull ? null : transaction.GetObject(templateId, OpenMode.ForRead) as Entity;
                 if (template == null) return false;
                 var clone = (Entity)template.Clone();
                 if (clone == null) return false;
@@ -173,7 +176,7 @@ namespace BatchPdfPublisher.Services
                 // 等比缩放：目标宽度 = 门窗宽度的 80%（模型单位），模板超宽时缩小，避免与相邻门窗打架。
                 var target = Math.Max(10d, targetWidth * 0.8d);
                 var factor = templateWidth > target ? target / templateWidth : 1d;
-                if (factor < 1d && factor > 0.01d)
+                if (!area.HasValue && factor < 1d && factor > 0.01d)
                     clone.TransformBy(Matrix3d.Scaling(factor, templateCenter));
                 clone.TransformBy(Matrix3d.Displacement(center - templateCenter));
                 clone.SetDatabaseDefaults();
@@ -206,7 +209,18 @@ namespace BatchPdfPublisher.Services
                 }
                 if (area.HasValue)
                 {
+                    if (!titleWritten || !scaleWritten)
+                    {
+                        var fragments = DetailLayoutService.ReadExplodedText(clone, maxDepth: 1, maxParts: 64);
+                        titleWritten |= fragments.Exists(text => string.Equals(text?.Trim(), title, StringComparison.Ordinal));
+                        var ratio = "1:" + drawingScale.ToString(CultureInfo.InvariantCulture);
+                        scaleWritten |= fragments.Exists(text => string.Equals(text?.Trim().Replace(" ", "").Replace('：', ':'), ratio, StringComparison.Ordinal));
+                    }
                     if (!titleWritten || !scaleWritten) return false;
+                    var updated = clone.GeometricExtents;
+                    var actualCenter = updated.MinPoint + (updated.MaxPoint - updated.MinPoint) / 2;
+                    clone.TransformBy(Matrix3d.Displacement(center - actualCenter));
+                    clone.RecordGraphicsModified(true);
                     var actual = clone.GeometricExtents;
                     var box = area.Value;
                     const double tolerance = 1e-6;
@@ -220,16 +234,16 @@ namespace BatchPdfPublisher.Services
         }
 
         /// <summary>在当前图纸模型空间查找第一个天正图名标注对象作为克隆模板。</summary>
-        private static Entity FindDrawingNameTemplate(Database database, Transaction transaction)
+        internal static ObjectId FindDrawingNameTemplateId(Database database, Transaction transaction)
         {
             var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForRead, false);
-            if (space == null) return null;
+            if (space == null) return ObjectId.Null;
             foreach (ObjectId id in space)
             {
-                var entity = transaction.GetObject(id, OpenMode.ForRead, false) as Entity;
-                if (entity != null && IsDrawingName(entity)) return entity;
+                if (!id.IsErased && string.Equals(id.ObjectClass?.DxfName, DrawingNameDxfName, StringComparison.OrdinalIgnoreCase))
+                    return id;
             }
-            return null;
+            return ObjectId.Null;
         }
 
         /// <summary>用反射 SetProperty 写入 COM 属性（更新比例功能 TianzhengScaleService 已验证的写法），失败返回 false。</summary>
