@@ -1,6 +1,7 @@
 using Autodesk.AutoCAD.ApplicationServices;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 namespace BatchPdfPublisher.Services
@@ -59,12 +60,16 @@ namespace BatchPdfPublisher.Services
             var lisp = new StringBuilder();
             foreach (var alias in InstalledAliases) lisp.Append("(defun c:").Append(alias).Append(" () (princ)) ");
             InstalledAliases.Clear();
-            foreach (var feature in FeatureRegistry.All)
+            var features = FeatureRegistry.All;
+            var nativeCommands = new HashSet<string>(features.Select(feature => feature.NativeCommand)
+                .Where(command => !string.IsNullOrWhiteSpace(command)), StringComparer.OrdinalIgnoreCase);
+            foreach (var feature in features)
             {
                 string shortcut;
                 if (!shortcuts.TryGetValue(feature.Id, out shortcut)) shortcut = feature.DefaultShortcut;
                 shortcut = ShortcutSettingsService.Normalize(shortcut);
                 if (!ShortcutSettingsService.IsValid(shortcut)) continue;
+                if (nativeCommands.Contains(shortcut)) continue;
                 // 带参数的快捷键（图层直达归层）用登记好的 AutoLISP 表达式，
                 // 而不是默认的 (command "内部命令")——这样多个图层可以共用一个命令。
                 if (!string.IsNullOrWhiteSpace(feature.LispInvocation))
@@ -75,8 +80,6 @@ namespace BatchPdfPublisher.Services
                 }
                 // 快捷键与固定内部命令相同时直接使用 .NET 命令，避免生成自调用别名。
                 if (string.Equals(shortcut, feature.Command, StringComparison.OrdinalIgnoreCase)) continue;
-                // 建筑说明、楼梯等外置组件已经注册 JZSM/LTDY；覆盖它们会让包装命令递归调用自己。
-                if (!string.IsNullOrWhiteSpace(feature.NativeCommand) && string.Equals(shortcut, feature.NativeCommand, StringComparison.OrdinalIgnoreCase)) continue;
                 lisp.Append("(defun c:").Append(shortcut).Append(" () (command \"")
                     .Append(feature.Command.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\") (princ)) ");
                 InstalledAliases.Add(shortcut);

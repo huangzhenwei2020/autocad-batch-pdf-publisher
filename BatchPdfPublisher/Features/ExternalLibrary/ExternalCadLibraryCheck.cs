@@ -17,17 +17,28 @@ namespace BatchPdfPublisher.Services
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
                 throw new InvalidOperationException("此检查需要独立测试目录和临时图纸。");
             var db = doc.Database;
-            ObjectId first, block;
+            CheckPickedNames();
+            ObjectId first, block, layerId;
             using (var tr = db.TransactionManager.StartTransaction())
             {
                 var table = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForWrite);
                 var space = (BlockTableRecord)tr.GetObject(db.CurrentSpaceId, OpenMode.ForWrite);
-                first = Add(space, tr, new Line(new Point3d(100, 100, 0), new Point3d(6140, 4500, 0)));
+                var layers = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForWrite);
+                var lineLayer = new LayerTableRecord
+                {
+                    Name = "WL_EXTERNAL_FIXTURE_COLOR",
+                    Color = Autodesk.AutoCAD.Colors.Color.FromRgb(231, 69, 38)
+                };
+                layerId = layers.Add(lineLayer);
+                tr.AddNewlyCreatedDBObject(lineLayer, true);
+                first = Add(space, tr, new Line(new Point3d(100, 100, 0), new Point3d(6140, 4500, 0))
+                    { LayerId = layerId, ColorIndex = 256 });
                 var definition = new BlockTableRecord { Name = "WL_EXTERNAL_FIXTURE_BLOCK" };
                 var definitionId = table.Add(definition);
                 tr.AddNewlyCreatedDBObject(definition, true);
-                Add(definition, tr, new Line(Point3d.Origin, new Point3d(1000, 500, 0)));
-                var reference = new BlockReference(new Point3d(100, 300, 0), definitionId);
+                Add(definition, tr, new Line(Point3d.Origin, new Point3d(1000, 500, 0)) { ColorIndex = 0 });
+                var reference = new BlockReference(new Point3d(100, 300, 0), definitionId)
+                    { Color = Autodesk.AutoCAD.Colors.Color.FromRgb(48, 182, 107) };
                 block = Add(space, tr, reference);
                 var attribute = new AttributeReference { Tag = "TEST", TextString = "Block payload", Position = reference.Position, Height = 100 };
                 reference.AttributeCollection.AppendAttribute(attribute);
@@ -40,9 +51,13 @@ namespace BatchPdfPublisher.Services
                 tr.Commit();
             }
             var basis = new Point3d(100, 100, 0);
-            var lineFile = ExternalCadLibrary.Save(doc, new ObjectIdCollection(new[] { first }), basis, root, "Details", "Line");
-            ExternalCadLibrary.Save(doc, new ObjectIdCollection(new[] { block }), new Point3d(100, 300, 0), root, "Blocks", "Block");
-            ExternalCadLibrary.Save(doc, new ObjectIdCollection(new[] { first, block }), basis, root, "Details", "Group");
+            var details = ExternalCadLibrary.CaptureFolder(root, "Details");
+            var lineFile = ExternalCadLibrary.Save(db, new ObjectIdCollection(new[] { first }), basis, details, "Line");
+            ExternalCadLibrary.Save(db, new ObjectIdCollection(new[] { block }), new Point3d(100, 300, 0),
+                ExternalCadLibrary.CaptureFolder(root, "Blocks"), "Block");
+            var groupFile = ExternalCadLibrary.Save(db, new ObjectIdCollection(new[] { first, block }), basis, details, "Group");
+            Check(groupFile == Path.Combine(details, "Group" + ExternalCadLibrary.Suffix) && File.Exists(groupFile),
+                "框选收录未写到指定文件夹");
             var folder = Directory.CreateDirectory(Path.Combine(root, "已有图库", "详图")).FullName;
             var ordinaryFile = Path.Combine(folder, "原有详图.DWG");
             File.Copy(lineFile, ordinaryFile);
@@ -53,6 +68,7 @@ namespace BatchPdfPublisher.Services
             var line = assets.Single(a => a.Path == lineFile);
             var group = assets.Single(a => a.Name == "Group");
             var ordinary = assets.Single(a => a.Path == ordinaryFile);
+            CheckCrossDrawing(group, basis);
             Check(line.IsCollected && !ordinary.IsCollected && ordinary.Name == "原有详图"
                 && ordinary.Category == Path.Combine("已有图库", "详图"), "普通 DWG 的名称或分类错误");
             var empty = Directory.CreateDirectory(Path.Combine(root, "空分类"));
@@ -85,10 +101,14 @@ namespace BatchPdfPublisher.Services
             {
                 var cold = ExternalCadLibrary.ReadFolder(root, ordinary.Category).Single();
                 ExternalCadLibrary.LoadPreview(cold, source);
+                Check(cold.Preview.Single().Rgb == 0xE74526, "预览未保留图层真彩色");
                 ExternalCadSheet.Insert(doc, singleSheet, cold, rotate, turns, source);
             }
+            Check(group.Preview.Any(part => part.Kind == DetailPreviewPrimitiveKind.Line && part.Rgb == 0x30B66B),
+                "预览未继承图块参照颜色");
             var sheetOrigin = new Point3d(30000, 25000, 0);
             var drawingUnit = ExternalCadLibrary.ToUnits(UnitsValue.Millimeters, db.Insunits);
+            // An ordinary AutoCAD drawing must place both labels without a TMBZ sample.
             ExternalCadSheet.Insert(doc, sheet, null, sheetOrigin, 0);
             using (var tr = db.TransactionManager.StartOpenCloseTransaction())
             {
@@ -99,7 +119,17 @@ namespace BatchPdfPublisher.Services
                 Check(entities.OfType<BlockReference>().Any(value => value.Position.X >= sheetOrigin.X
                     && value.AttributeCollection.Cast<ObjectId>().Select(id => tr.GetObject(id, OpenMode.ForRead))
                         .OfType<AttributeReference>().Any(attr => attr.TextString == "Block payload")), "块属性丢失");
-                Check(entities.OfType<Circle>().Count() == 2 && entities.OfType<DBText>().Any(value => value.TextString == "12"), "图名圈号丢失");
+                var labels = entities.OfType<BlockReference>().SelectMany(reference => reference.AttributeCollection.Cast<ObjectId>()
+                    .Select(id => tr.GetObject(id, OpenMode.ForRead) as AttributeReference))
+                    .Where(value => value?.Tag == ExternalCadSheet.NumberTag).Select(value => value.TextString).OrderBy(value => value).ToArray();
+                Check(labels.SequenceEqual(new[] { "11", "12" }), "编号属性块丢失");
+                var drawingNames = entities.OfType<DBText>().Select(value => value.TextString).ToList();
+                Check(drawingNames.Count(value => value == "1:25") == 2 && drawingNames.Contains("Group")
+                    && drawingNames.Contains(ordinary.Name), "无天正模板时未写入可编辑图名与比例");
+                var blocks = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var indexDefinition = (BlockTableRecord)tr.GetObject(blocks["WL_EXTERNAL_INDEX_V1"], OpenMode.ForRead);
+                Check(indexDefinition.Cast<ObjectId>().Select(id => tr.GetObject(id, OpenMode.ForRead))
+                    .OfType<Polyline>().Any(value => value.Closed && value.ConstantWidth > 0), "编号圆圈未加粗");
                 foreach (var slot in sheet.Slots)
                 {
                     var lower = sheetOrigin + new Vector3d((slot.X + slot.Page * (sheet.PageWidth + sheet.PageGap)) * drawingUnit, slot.Y * drawingUnit, 0);
@@ -109,10 +139,168 @@ namespace BatchPdfPublisher.Services
                 }
             }
             Check(File.ReadAllBytes(lineFile).SequenceEqual(File.ReadAllBytes(ordinaryFile)), "读取或插入改写了普通 DWG");
+            CheckInsertionModes(doc, ordinary, assets.Single(asset => asset.Name == "Block"), group, layerId);
             CheckComplexPreview(doc, root);
             CheckExistingCopies(doc);
+            CheckTianzhengVersions(doc, root);
             doc.Editor.WriteMessage("\nEXTERNAL_FRAME_INSET_OK zero default5 custom10.5 bounds pagination annotation inserted\n");
             doc.Editor.WriteMessage("\nEXTERNAL_CAD_LIBRARY_OK files ordinaryDwg folderScope preview base geometry rotation frames pagination annotations blockAttributes\n");
+        }
+
+        private static void CheckTianzhengVersions(Document document, string root)
+        {
+            Check(ExternalCadTianzhengVersion.ParseProductVersion("T20 天正建筑 V9.0") == "T20 V9.0"
+                && ExternalCadTianzhengVersion.ParseProductVersion("TArchT20V9") == "T20 V9.0"
+                && ExternalCadTianzhengVersion.ParseProductVersion("TwtT20V10") == "T20 V10.0"
+                && ExternalCadTianzhengVersion.ParseProductVersion("T30-PlugInV1.0") == "T30 V1.0"
+                && ExternalCadTianzhengVersion.ParseProductVersion("TCH_KERNAL|网址: www.tangent.com.cn") == null
+                && ExternalCadTianzhengVersion.ParseProductVersion("TCH_KERNAL|DWG V33.174") == null,
+                "未按产品系列识别天正版本");
+            var samples = Environment.GetEnvironmentVariable("WANLUO_EXTERNAL_LIBRARY_QA_TIANZHENG");
+            if (string.IsNullOrWhiteSpace(samples)) return;
+            var expected = Environment.GetEnvironmentVariable("WANLUO_EXTERNAL_LIBRARY_QA_TIANZHENG_EXPECTED");
+            var assets = ExternalCadLibrary.ReadFolder(samples, "");
+            Check(assets.Count > 0, "未找到要核验天正版本的测试副本");
+            var badge = expected == null ? "天正 · 版本未记录" : "天正 · " + expected + " 已核验";
+            var installed = ExternalCadTianzhengVersion.ReadLoadedVersion();
+            var unavailablePreviews = 0;
+            foreach (var asset in assets)
+            {
+                try
+                {
+                    ExternalCadLibrary.LoadPreview(asset);
+                    if (asset.Preview.Count == 0)
+                    {
+                        Check(installed == null, asset.Name + " 缺少专业图形预览");
+                        unavailablePreviews++;
+                    }
+                }
+                catch (InvalidOperationException ex) when (installed == null && ex.Message == "选中的对象没有可确定的图形边界。")
+                {
+                    unavailablePreviews++;
+                }
+                Check(asset.TianzhengBadge == badge, asset.Name + " 天正版本未通过，实际标记 " + asset.TianzhengBadge);
+            }
+            if (expected != null && installed == expected)
+            {
+                using (var source = ExternalCadLibrary.OpenDrawing(assets[0].Path))
+                {
+                    ObjectIdCollection ids;
+                    using (var tr = source.TransactionManager.StartOpenCloseTransaction())
+                        ids = ExternalCadLibrary.Entities(source, tr);
+                    var folder = ExternalCadLibrary.CaptureFolder(root, "Tianzheng capture roundtrip");
+                    ExternalCadLibrary.Save(source, ids, assets[0].Base, folder, "Captured");
+                    var reopened = ExternalCadLibrary.ReadFolder(folder, "").Single();
+                    ExternalCadLibrary.LoadPreview(reopened);
+                    Check(reopened.TianzhengBadge == badge, "重新收录后无法复验天正版本");
+                }
+            }
+            document.Editor.WriteMessage("\nEXTERNAL_TIANZHENG_VERSION_OK " + assets.Count + " " + (expected ?? "unrecorded") + "\n");
+            if (unavailablePreviews > 0)
+                document.Editor.WriteMessage("EXTERNAL_TIANZHENG_NO_PREVIEW " + unavailablePreviews + "\n");
+        }
+
+        private static void CheckCrossDrawing(ExternalCadAsset asset, Point3d basis)
+        {
+            ExternalCadLibrary.LoadPreview(asset);
+            using (var db = new Database(true, true))
+            {
+                db.Insunits = asset.Units;
+                var point = new Point3d(9000, 12000, 0);
+                var options = new ExternalCadSheet
+                {
+                    Title = true, SingleTitle = "跨图纸详图", Scale = 50,
+                    Number = true, SingleNumber = "7", GroupLooseGeometry = true
+                };
+                var previous = HostApplicationServices.WorkingDatabase;
+                try
+                {
+                    HostApplicationServices.WorkingDatabase = db;
+                    ExternalCadSheet.Insert(db, options, asset, point, 3);
+                }
+                finally
+                {
+                    HostApplicationServices.WorkingDatabase = previous;
+                }
+                using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+                {
+                    var elements = ExternalCadLibrary.Entities(db, tr).Cast<ObjectId>()
+                        .Select(id => tr.GetObject(id, OpenMode.ForRead)).ToArray();
+                    var titles = elements.OfType<DBText>().Select(text => text.TextString).ToArray();
+                    Check(titles.Contains("跨图纸详图") && titles.Contains("1:50"), "跨图纸插入丢失图名与比例");
+                    var blocks = elements.OfType<BlockReference>().ToArray();
+                    Check(blocks.Length == 3 && blocks.Any(reference => reference.Position.IsEqualTo(point)),
+                        "跨图纸插入丢失原块、散图元块或编号");
+                    var group = blocks.Single(reference => reference.Position.IsEqualTo(point));
+                    var definition = (BlockTableRecord)tr.GetObject(group.BlockTableRecord, OpenMode.ForRead);
+                    var line = (Line)tr.GetObject(definition.Cast<ObjectId>().Single(), OpenMode.ForRead);
+                    Check(asset.Base.IsEqualTo(basis) && line.StartPoint.IsEqualTo(basis)
+                        && line.StartPoint.TransformBy(group.BlockTransform).IsEqualTo(point)
+                        && line.EndPoint.TransformBy(group.BlockTransform).IsEqualTo(point + new Vector3d(4400, -6040, 0)),
+                        "跨图纸插入时，图库基点或块坐标变换错误");
+                }
+            }
+        }
+
+        private static void CheckInsertionModes(Document doc, ExternalCadAsset loose, ExternalCadAsset block, ExternalCadAsset mixed, ObjectId layer)
+        {
+            var db = doc.Database;
+            var currentLayer = db.Clayer;
+            var target = new Point3d(12000, 15000, 0);
+            ObjectId[] Insert(ExternalCadAsset asset, ExternalCadSheet options, int turns = 0)
+            {
+                ExternalCadLibrary.LoadPreview(asset);
+                ObjectId[] before;
+                using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+                    before = ExternalCadLibrary.Entities(db, tr).Cast<ObjectId>().ToArray();
+                ExternalCadSheet.Insert(doc, options, asset, target, turns);
+                using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+                    return ExternalCadLibrary.Entities(db, tr).Cast<ObjectId>().Except(before).ToArray();
+            }
+
+            var ungrouped = Insert(loose, new ExternalCadSheet { UseCurrentLayer = true }).Single();
+            var settings = new ExternalCadSheet { GroupLooseGeometry = true, InsertionLayer = layer };
+            var grouped = Insert(loose, settings, 3).Single();
+            var preserved = Insert(block, settings).Single();
+            var combination = Insert(mixed, settings);
+            using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+            {
+                Check(tr.GetObject(ungrouped, OpenMode.ForRead) is Line raw && raw.LayerId == currentLayer,
+                    "散图元原样插入或当前图层错误");
+                var wrapper = (BlockReference)tr.GetObject(grouped, OpenMode.ForRead);
+                var contents = (BlockTableRecord)tr.GetObject(wrapper.BlockTableRecord, OpenMode.ForRead);
+                var line = (Line)tr.GetObject(contents.Cast<ObjectId>().Single(), OpenMode.ForRead);
+                Check(wrapper.LayerId == layer && wrapper.Position.IsEqualTo(target)
+                    && line.StartPoint.TransformBy(wrapper.BlockTransform).IsEqualTo(target)
+                    && line.EndPoint.TransformBy(wrapper.BlockTransform).IsEqualTo(target + new Vector3d(4400, -6040, 0)),
+                    "组块后图层、旋转或基点错误");
+                var original = (BlockReference)tr.GetObject(preserved, OpenMode.ForRead);
+                Check(original.LayerId == layer && original.AttributeCollection.Count == 1, "已有图块被重新组块或丢失属性");
+                var refs = combination.Select(id => (BlockReference)tr.GetObject(id, OpenMode.ForRead)).ToArray();
+                Check(refs.Length == 2 && refs.All(item => item.LayerId == layer)
+                    && refs.Sum(item => item.AttributeCollection.Count) == 1 && db.Clayer == currentLayer,
+                    "混合插入未保留独立原图块或更改了当前图层");
+            }
+            Check(loose.BlockCount == 0 && loose.LooseCount == 1 && block.BlockCount == 1 && block.LooseCount == 0
+                && mixed.BlockCount == 1 && mixed.LooseCount == 1, "图库图块分类错误");
+            doc.Editor.WriteMessage("\nEXTERNAL_INSERT_OPTIONS_OK loose grouped preserved mixed rotation targetLayer currentLayer\n");
+        }
+
+        private static void CheckPickedNames()
+        {
+            using (var text = new DBText { TextString = "  A-A / B-B  %%p0.000  " })
+            using (var mtext = new MText { Contents = @"{\C1;屋面}\P雨篷" })
+            using (var attribute = new AttributeReference { Tag = "DRAWING_NAME", TextString = "檐口大样" })
+            using (var leader = new MLeader { ContentType = ContentType.MTextContent })
+            using (var line = new Line())
+            {
+                leader.MText = mtext;
+                Check(ExternalCadLibrary.ReadPickedName(text) == "A-A ／ B-B ±0.000", "单行文字转图名错误");
+                Check(ExternalCadLibrary.ReadPickedName(mtext) == "屋面 雨篷", "多行文字转图名错误");
+                Check(ExternalCadLibrary.ReadPickedName(attribute) == "檐口大样", "块属性转图名错误");
+                Check(ExternalCadLibrary.ReadPickedName(leader) == "屋面 雨篷", "多重引线文字转图名错误");
+                Check(string.IsNullOrWhiteSpace(ExternalCadLibrary.ReadPickedName(line)), "非文字被用作图名");
+            }
         }
 
         private static void CheckFrameInset(FrameDefinition frame, ExternalCadAsset asset, ExternalCadSheet baseline)
@@ -163,8 +351,15 @@ namespace BatchPdfPublisher.Services
             using (var source = ExternalCadLibrary.OpenDrawing(dense.Path))
             {
                 ExternalCadLibrary.LoadPreview(dense, source);
-                Check(dense.Bounds.MaxPoint.Y == count && dense.Preview.Count == ExternalCadLibrary.PreviewLimit
-                    && ExternalCadPreview.Single(sheet, dense, 0).Count() == 500, "预览限量改变了实际对象边界或拖动预算");
+                var arrangement = ExternalCadSheet.Arrange(new[] { dense }, null, 25, 10, true, false, false, 1);
+                var frameLines = Enumerable.Range(0, count).Select(i =>
+                    ExternalCadSheet.Shape(DetailPreviewPrimitiveKind.Line, i, 0, i, 1)).ToArray();
+                Check(dense.Bounds.MaxPoint.Y == count && dense.Preview.Count == count
+                    && dense.Preview.Max(part => part.Y2) == count
+                    && ExternalCadPreview.Single(sheet, dense, 0).Count() == count
+                    && ExternalCadPreview.Page(arrangement, 0, frameLines).Count() == 2 * count
+                    && ExternalCadPreview.BatchPlacement(arrangement, frameLines).Count() == 4,
+                    "密集图元或整页图形被抽样，或大量对象的拖动轮廓错误");
                 ExternalCadSheet.Insert(doc, sheet, dense, origin, 0, source);
             }
             using (var tr = doc.Database.TransactionManager.StartOpenCloseTransaction())
@@ -172,7 +367,7 @@ namespace BatchPdfPublisher.Services
                     .Select(id => tr.GetObject(id, OpenMode.ForRead)).OfType<Line>()
                     .Count(line => Math.Abs(line.StartPoint.Y - origin.Y) < 1e-7 && line.StartPoint.X >= origin.X) == count,
                     "缩减拖动预览影响了 CAD 实际插入对象");
-            doc.Editor.WriteMessage("\nEXTERNAL_PERFORMANCE_OK clockwise sourceReuse drag500 fullInsertion3200\n");
+            doc.Editor.WriteMessage("\nEXTERNAL_PERFORMANCE_OK clockwise fullPreview3200 fullPage6400 dragOutlines fullInsertion3200\n");
         }
 
         private static void CheckExistingCopies(Document doc)

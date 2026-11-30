@@ -2,12 +2,39 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Microsoft.VisualBasic.FileIO;
 
 namespace BatchPdfPublisher.Services
 {
     internal static class ExternalCadFolders
     {
         internal static string SettingsPath => Path.Combine(UserDataPaths.RootDirectory, "external-cad-library-folders.txt");
+        private static string LastFolderPath => Path.Combine(UserDataPaths.RootDirectory, "external-cad-library-last-folder.txt");
+
+        internal static string LoadLastFolder()
+        {
+            try
+            {
+                var path = File.ReadAllText(LastFolderPath).Trim();
+                return Path.IsPathRooted(path) ? Normalize(path) : null;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException
+                || error is ArgumentException || error is NotSupportedException) { return null; }
+        }
+
+        internal static void RememberFolder(string folder)
+        {
+            var path = LastFolderPath;
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(temporary, folder);
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
 
         internal static List<string> Load()
         {
@@ -148,6 +175,50 @@ namespace BatchPdfPublisher.Services
                 }
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+
+        internal static string RenameDrawing(string root, string folder, ExternalCadAsset asset, string name)
+        {
+            RequireDirectory(root, folder);
+            var source = asset.Path;
+            if (!string.Equals(Normalize(Path.GetDirectoryName(source)), folder, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(Path.GetExtension(source), ".dwg", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请在当前图库文件夹中选择 DWG。");
+            if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("请选择实际的 DWG 文件。");
+            ExternalCadLibrary.RequireSameDrawing(asset);
+            var suffix = asset.IsCollected ? source.Substring(source.Length - ExternalCadLibrary.Suffix.Length) : Path.GetExtension(source);
+            name = (name ?? string.Empty).Trim();
+            if (name.EndsWith(ExternalCadLibrary.Suffix, StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - ExternalCadLibrary.Suffix.Length);
+            else if (name.EndsWith(".dwg", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            var target = Path.Combine(folder, ExternalCadLibrary.ValidateName(name) + suffix);
+            if (string.Equals(source, target, StringComparison.Ordinal)) return source;
+            if (!string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
+            {
+                MoveDrawing(source, target);
+                return target;
+            }
+            var temporary = Path.Combine(folder, "." + Guid.NewGuid().ToString("N") + ".dwg");
+            File.Move(source, temporary);
+            try { File.Move(temporary, target); }
+            catch { File.Move(temporary, source); throw; }
+            return target;
+        }
+
+        internal static void RecycleDrawing(string root, string folder, ExternalCadAsset asset)
+        {
+            RequireDirectory(root, folder);
+            var path = asset.Path;
+            if (!string.Equals(Normalize(Path.GetDirectoryName(path)), folder, StringComparison.OrdinalIgnoreCase)
+                || !Path.GetExtension(path).Equals(".dwg", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请在当前图库文件夹中选择 DWG。");
+            ExternalCadLibrary.RequireSameDrawing(asset);
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("请选择实际的 DWG 文件。");
+            FileSystem.DeleteFile(path, UIOption.AllDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+            if (File.Exists(path)) throw new IOException("DWG 未能移到回收站。");
         }
     }
 }

@@ -27,12 +27,15 @@ namespace BatchPdfPublisher.Models
         }
     }
 
-    internal enum DetailPreviewPrimitiveKind { Line, Ellipse, Text, Box }
+    internal enum DetailPreviewPrimitiveKind { Line, Ellipse, Text, Box, Fill }
     internal sealed class DetailPreviewPrimitive
     {
         public DetailPreviewPrimitiveKind Kind;
         public double X1, Y1, X2, Y2;
         public string Text;
+        public int? Rgb;
+        public Point2d[][] FillLoops;
+        public double FillOpacity;
     }
 
     internal sealed class DetailLayoutOptions

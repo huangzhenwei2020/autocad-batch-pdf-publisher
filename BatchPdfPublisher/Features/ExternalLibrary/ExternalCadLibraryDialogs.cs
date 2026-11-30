@@ -3,70 +3,185 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 using BatchPdfPublisher.Models;
 using BatchPdfPublisher.Services;
 using static BatchPdfPublisher.Views.ExternalCadLibraryWindow;
+using Visibility = System.Windows.Visibility;
 
 namespace BatchPdfPublisher.Views
 {
+    internal sealed class ExternalCadInsertControls : StackPanel
+    {
+        private sealed class LayerChoice
+        {
+            internal ObjectId Id;
+            internal bool Current;
+            public string Name { get; set; }
+        }
+
+        private readonly CheckBox _group = new CheckBox { Content = "散图元组块", ToolTip = "已有图块按原结构插入。混合图形只把散图元组成一个新块。" };
+        private readonly ComboBox _layer = new ComboBox { DisplayMemberPath = nameof(LayerChoice.Name) };
+
+        internal ExternalCadInsertControls(Database db, ExternalCadInsertControls defaults = null)
+        {
+            var layers = new List<LayerChoice> { new LayerChoice { Name = "保留原图层" }, new LayerChoice { Name = "当前图层", Current = true } };
+            using (var tr = db.TransactionManager.StartOpenCloseTransaction())
+            {
+                var table = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+                layers.AddRange(table.Cast<ObjectId>().Select(id => (LayerTableRecord)tr.GetObject(id, OpenMode.ForRead))
+                    .Where(ExternalCadSheet.CanInsertOnLayer).OrderBy(layer => layer.Name, StringComparer.CurrentCultureIgnoreCase)
+                    .Select(layer => new LayerChoice { Id = layer.ObjectId, Name = layer.Name }));
+            }
+            _layer.ItemsSource = layers;
+            var saved = defaults?._layer.SelectedItem as LayerChoice;
+            _layer.SelectedItem = layers.FirstOrDefault(layer => saved != null && layer.Id == saved.Id && layer.Current == saved.Current) ?? layers[0];
+            _group.IsChecked = defaults?._group.IsChecked ?? false;
+            Children.Add(Field("插入图层", _layer));
+            Children.Add(_group);
+        }
+
+        internal void SetCanGroup(bool canGroup) => _group.IsEnabled = canGroup;
+
+        internal void ApplyTo(ExternalCadSheet sheet)
+        {
+            var layer = (LayerChoice)_layer.SelectedItem;
+            sheet.InsertionLayer = layer.Id;
+            sheet.UseCurrentLayer = layer.Current;
+            sheet.GroupLooseGeometry = _group.IsEnabled && _group.IsChecked == true;
+        }
+    }
+
     internal sealed class ExternalCadCaptureWindow
     {
         private readonly Window _window;
-        internal ExternalCadCaptureWindow(string root, ExternalCadAsset asset, string name, string category,
-            List<string> categories, int count, Func<Window, Point3d?> pick, Action<string, string> save)
+        private Action _pendingPick;
+
+        internal ExternalCadCaptureWindow(string root, ExternalCadAsset asset, string name,
+            List<string> categories, int count, Func<Point3d?> pick, Func<string> pickName,
+            Action<string, string> save)
         {
-            _window = BppDialog.Create("收录到外部图库", 730, 490);
-            var shell = new DockPanel { Margin = new Thickness(12) };
-            _window.Content = shell;
-            shell.Children.Add(Docked(Label("已选 " + count + " 个对象"), Dock.Top));
+            _window = BppDialog.Create("收录图形", 920, 560);
+            _window.MinWidth = 680;
+            _window.MinHeight = 430;
+            var form = new ExternalCadCaptureForm();
+            _window.Content = form;
+            form.ObjectCount.Text = "已选 " + count + " 个对象";
             var preview = new ExternalCadView { ShowOrigin = true };
+            form.PreviewArea.Content = preview;
             void Render()
             {
                 preview.Parts = ExternalCadPreview.Asset(asset, asset.Base, 0, 0, 1).Where(p => p.Kind != DetailPreviewPrimitiveKind.Box).ToList();
                 preview.InvalidateVisual();
             }
-            var title = new TextBox { Text = name, MaxLength = 80 };
-            var folder = new ComboBox { IsEditable = true, ItemsSource = categories, Text = category };
-            var location = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(5) };
-            void ShowLocation() { location.Text = string.IsNullOrWhiteSpace(folder.Text) ? root : root + "\\" + folder.Text; }
+            var title = form.TitleField;
+            var folder = form.CategoryField;
+            var location = form.LocationText;
+            title.Text = name;
+            folder.ItemsSource = categories;
+            var saveRoot = root;
+            void ShowLocation()
+            {
+                var category = folder.Text.Trim();
+                location.Text = category.Length == 0 ? saveRoot : saveRoot.TrimEnd('\\', '/') + "\\" + category;
+                var filename = title.Text.Trim();
+                form.TargetFile.Text = filename.Length == 0 ? "输入名称后即可保存 DWG" : "保存为 " + filename + ExternalCadLibrary.Suffix;
+                form.TargetFile.ToolTip = filename.Length == 0 ? null
+                    : location.Text.TrimEnd('\\', '/') + "\\" + filename + ExternalCadLibrary.Suffix;
+            }
             ShowLocation();
+            title.TextChanged += (s, e) => ShowLocation();
             folder.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((s, e) => ShowLocation()));
             folder.SelectionChanged += (s, e) => _window.Dispatcher.BeginInvoke(new Action(ShowLocation));
 
-            var status = Label("");
-            var footer = new DockPanel();
-            footer.Children.Add(MakeButton("保存到图库", () =>
+            void ReportStatus(string message)
             {
-                try { save(title.Text, folder.Text); _window.DialogResult = true; }
-                catch (Exception ex) { status.Text = ex.Message; }
-            }, Dock.Right, true));
-            footer.Children.Add(MakeButton("取消", () => _window.DialogResult = false, Dock.Right));
-            footer.Children.Add(status);
-            shell.Children.Add(Docked(footer, Dock.Bottom));
-            var right = new StackPanel { Width = 285, Margin = new Thickness(12, 0, 0, 0) };
-            right.Children.Add(Label("名称")); right.Children.Add(title);
-            right.Children.Add(Label("分类（可输入新名称）")); right.Children.Add(folder);
-            right.Children.Add(Label("保存位置")); right.Children.Add(location);
-            shell.Children.Add(Docked(right, Dock.Right));
-            var left = new DockPanel();
-            left.Children.Add(MakeButton("重新拾取基点", () =>
+                form.StatusText.Text = message;
+                form.StatusText.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            }
+            ReportStatus("");
+            void RequestPick(Action action)
             {
-                var point = pick(_window);
-                if (point.HasValue) { asset.Base = point.Value; Render(); }
-            }, Dock.Bottom));
-            left.Children.Add(preview);
-            shell.Children.Add(left);
+                _pendingPick = () =>
+                {
+                    try { action(); }
+                    catch (Exception ex) { ReportStatus(ex.Message); }
+                };
+                _window.Hide();
+            }
+            form.SaveButton.Click += (s, e) =>
+            {
+                try { save(title.Text, ExternalCadLibrary.CaptureFolder(saveRoot, folder.Text)); _window.DialogResult = true; }
+                catch (Exception ex) { ReportStatus(ex.Message); }
+            };
+            form.PickNameButton.Click += (s, e) => RequestPick(() =>
+            {
+                var selectedName = pickName();
+                if (selectedName == null) ReportStatus("已取消拾取图名。");
+                else if (selectedName.Length == 0) ReportStatus("未读到可用文字。请点选其他文字，或直接填写名称。");
+                else
+                {
+                    title.Text = selectedName;
+                    ReportStatus(title.Text.Length > title.MaxLength ? "图名超过 80 个字符，请精简后保存。" : "");
+                }
+                _window.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+                {
+                    if (!_window.IsVisible) return;
+                    title.Focus();
+                    title.CaretIndex = title.Text.Length;
+                }));
+            });
+            form.ChooseFolderButton.Click += (s, e) =>
+            {
+                var path = BppDialog.ChooseFolder(_window, Directory.Exists(location.Text) ? location.Text : saveRoot);
+                if (path == null) return;
+                saveRoot = path;
+                folder.ItemsSource = ExternalCadFolders.Contains(root, path)
+                    ? categories.Where(value => ExternalCadFolders.Contains(path, Path.Combine(root, value)))
+                        .Select(value => ExternalCadFolders.Relative(path, Path.Combine(root, value))).ToList()
+                    : null;
+                folder.Text = "";
+                ShowLocation();
+            };
+            form.PickBaseButton.Click += (s, e) => RequestPick(() =>
+            {
+                var point = pick();
+                if (!point.HasValue) return;
+                asset.Base = point.Value;
+                Render();
+                ReportStatus("");
+            });
             Render();
             _window.Loaded += (s, e) => { title.Focus(); title.SelectAll(); };
         }
-        internal bool Show(Window owner) => BppDialog.Show(_window, owner) == true;
+        internal bool Show(Window owner)
+        {
+            var result = BppDialog.Show(_window, owner);
+            while (_pendingPick != null)
+            {
+                var pick = _pendingPick;
+                _pendingPick = null;
+                // Hide ends the child's WPF modal loop before the CAD-owned window yields focus.
+                pick();
+                result = _window.ShowDialog();
+            }
+            return result == true;
+        }
+    }
+
+    internal sealed partial class ExternalCadCaptureForm : UserControl
+    {
+        internal ExternalCadCaptureForm() => InitializeComponent();
     }
 
     internal sealed class ExternalCadBatchWindow
@@ -88,8 +203,9 @@ namespace BatchPdfPublisher.Views
             ToolTip = "在已登记的排版范围内向四边额外留白，按纸面毫米计算；填 0 不额外留白。"
         };
         private readonly CheckBox _paginate = new CheckBox { Content = "超出时自动分页", IsChecked = true };
-        private readonly CheckBox _title = new CheckBox { Content = "天正图名" };
+        private readonly CheckBox _title = new CheckBox { Content = "图名与比例", ToolTip = "沿用可用的原生天正图名。新增图名使用 AutoCAD 可编辑文字，无需天正。" };
         private readonly CheckBox _number = new CheckBox { Content = "图名编号" };
+        private readonly ExternalCadInsertControls _insertion;
         private readonly TextBox _start = new TextBox { Text = "1" };
         private readonly TextBlock _label = Label("");
         private readonly TextBlock _pageText = Label("");
@@ -104,47 +220,69 @@ namespace BatchPdfPublisher.Views
         internal ExternalCadSheet Plan { get; private set; }
         internal List<DetailPreviewPrimitive> FramePreview { get; private set; } = new List<DetailPreviewPrimitive>();
 
-        internal ExternalCadBatchWindow(Document document, IEnumerable<ExternalCadAsset> assets, bool title, bool number)
+        internal ExternalCadBatchWindow(Document document, IEnumerable<ExternalCadAsset> assets, bool title, bool number,
+            ExternalCadInsertControls defaults)
         {
             _document = document;
+            _insertion = new ExternalCadInsertControls(document.Database, defaults);
             _assets = assets.ToList();
             _frames = new PublishPlanStore().LoadInsertionFrames().Where(frame => frame != null).ToList();
             _title.IsChecked = title; _number.IsChecked = number; _include.IsChecked = _frames.Count > 0;
-            _window = BppDialog.Create("万落建筑工具 · 批量插入与排版", 1320, 820);
+            _window = BppDialog.Create("批量插入与排版", 1250, 770);
             _window.MinWidth = 820;
-            var shell = new DockPanel { Margin = new Thickness(10) };
-            _window.Content = shell;
+            _window.MinHeight = 520;
+            var form = new ExternalCadLibraryForm("批量插入与排版");
+            form.LeftColumn.Width = new GridLength(215);
+            form.RightColumn.Width = new GridLength(310);
+            _window.Content = form;
             var footer = new DockPanel();
-            _place = MakeButton("在 CAD 中放置", () => { if (Plan != null) _window.DialogResult = true; }, Dock.Right, true);
+            _place = MakeButton("在 CAD 中放置", () =>
+            {
+                if (Plan == null) return;
+                _insertion.ApplyTo(Plan);
+                _window.DialogResult = true;
+            }, Dock.Right, true, "Publish");
             footer.Children.Add(_place);
-            footer.Children.Add(MakeButton("返回图库", () => _window.DialogResult = false, Dock.Right));
+            footer.Children.Add(Docked(new Button { Content = "返回图库", IsCancel = true }, Dock.Right));
             _label.TextWrapping = TextWrapping.Wrap;
+            _label.Foreground = Brush("#A9BCCC");
             footer.Children.Add(_label);
-            shell.Children.Add(Docked(footer, Dock.Bottom));
-            var grid = Columns(222, 260);
-            shell.Children.Add(grid);
+            form.Footer.Content = footer;
 
             var left = new DockPanel();
-            left.Children.Add(Docked(Label("待插入对象 · 拖动排序"), Dock.Top));
+            var orderHeader = new StackPanel { Margin = new Thickness(12, 12, 12, 8) };
+            orderHeader.Children.Add(SectionHeading("插入顺序"));
+            var orderHint = MutedText(_assets.Count + " 个对象 · 拖动排序");
+            orderHint.Margin = new Thickness(0, 4, 0, 0);
+            orderHeader.Children.Add(orderHint);
+            left.Children.Add(Docked(orderHeader, Dock.Top));
             var sort = new StackPanel { Orientation = Orientation.Horizontal };
-            sort.Children.Add(MakeButton("上移", () => Move(_items.SelectedIndex, _items.SelectedIndex - 1)));
-            sort.Children.Add(MakeButton("下移", () => Move(_items.SelectedIndex, _items.SelectedIndex + 1)));
-            left.Children.Add(Docked(sort, Dock.Bottom)); left.Children.Add(_items);
-            grid.Children.Add(left);
+            sort.Children.Add(MakeButton("上移", () => Move(_items.SelectedIndex, _items.SelectedIndex - 1), icon: "Up"));
+            sort.Children.Add(MakeButton("下移", () => Move(_items.SelectedIndex, _items.SelectedIndex + 1), icon: "Down"));
+            left.Children.Add(Docked(PaneFooter(sort), Dock.Bottom));
+            _items.Margin = new Thickness(8, 0, 8, 8);
+            _items.BorderThickness = new Thickness(0);
+            ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
+            left.Children.Add(_items);
+            form.LeftPane.Content = left;
             HookDrag();
 
-            var center = new DockPanel { Margin = new Thickness(10, 0, 10, 0) };
-            center.Children.Add(Docked(Label("排版预览"), Dock.Top));
+            var center = new DockPanel();
+            var previewHeader = SectionHeading("排版预览");
+            previewHeader.Margin = new Thickness(12, 12, 12, 10);
+            center.Children.Add(Docked(previewHeader, Dock.Top));
             var nav = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             nav.Children.Add(_previous = MakeButton("上一张", () => { _page--; PreviewPage(); }));
+            _pageText.Margin = new Thickness(8, 0, 8, 0);
             nav.Children.Add(_pageText);
             nav.Children.Add(_next = MakeButton("下一张", () => { _page++; PreviewPage(); }));
-            center.Children.Add(Docked(nav, Dock.Bottom));
-            center.Children.Add(_preview);
-            Grid.SetColumn(center, 1); grid.Children.Add(center);
+            center.Children.Add(Docked(PaneFooter(nav), Dock.Bottom));
+            center.Children.Add(new Border { Margin = new Thickness(10, 0, 10, 10), BorderBrush = Brush("#2D4558"),
+                BorderThickness = new Thickness(1), Child = _preview });
+            form.CenterPane.Content = center;
 
-            var right = new StackPanel();
-            right.Children.Add(Label("图框与排版"));
+            var right = new StackPanel { Margin = new Thickness(13, 12, 13, 13) };
+            right.Children.Add(SectionHeading("图框与排版"));
             right.Children.Add(_include);
             right.Children.Add(Field("图框来源", _source));
             right.Children.Add(Field("登记图框", _frame));
@@ -152,12 +290,16 @@ namespace BatchPdfPublisher.Views
             right.Children.Add(Field("对象间距 mm", _gap));
             right.Children.Add(Field("边框留白 mm", _frameInset));
             right.Children.Add(_paginate);
-            right.Children.Add(Label("随图插入"));
-            right.Children.Add(_title);
-            right.Children.Add(_number);
+            right.Children.Add(SectionDivider("图块与图层"));
+            right.Children.Add(_insertion);
+            right.Children.Add(SectionDivider("随图标注"));
+            var annotation = new WrapPanel();
+            annotation.Children.Add(_title);
+            annotation.Children.Add(_number);
+            right.Children.Add(annotation);
             right.Children.Add(Field("起始编号", _start));
-            var scroll = new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            Grid.SetColumn(scroll, 2); grid.Children.Add(scroll);
+            form.RightPane.Content = new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
             _source.SelectionChanged += (s, e) => FramesChanged();
             _layoutTimer = new DispatcherTimer(DispatcherPriority.Background, _window.Dispatcher);
@@ -226,9 +368,10 @@ namespace BatchPdfPublisher.Views
                     _unscaledFrame = ExternalCadPreview.Frame(_document, frame, 1);
                     _lastFrame = frame;
                 }
-                FramePreview = _unscaledFrame.Select(part => ExternalCadSheet.Shape(part.Kind,
-                    part.X1 * scale, part.Y1 * scale, part.X2 * scale, part.Y2 * scale, part.Text)).ToList();
+                FramePreview = _unscaledFrame.Select(part => ExternalCadPreview.Transform(part,
+                    point => new Point2d(point.X * scale, point.Y * scale))).ToList();
                 Plan = plan;
+                _insertion.SetCanGroup(_assets.Any(asset => asset.LooseCount > 0));
                 if (_showAsset != null)
                 {
                     _page = plan.Slots[_assets.IndexOf(_showAsset)].Page;
@@ -307,53 +450,311 @@ namespace BatchPdfPublisher.Views
 
     internal sealed class ExternalCadView : FrameworkElement
     {
+        private const int ThumbnailWidth = 560, ThumbnailHeight = 348;
+        // A card usually displays the cached bitmap at about half its raster size.
+        private const double MinimumThumbnailTextHeight = 8;
+        private const double MinimumPreviewTextHeight = 2.5;
         private static readonly Brush Canvas = Brush("#0D1922");
         private static readonly Brush Ink = Brush("#D0E2ED");
-        private static readonly Pen Stroke = new Pen(Ink, 1);
-        private static readonly Pen Guide = new Pen(Brush("#34B9E8"), 1) { DashStyle = DashStyles.Dash };
+        private static readonly Pen Stroke = FrozenPen(Ink, 1);
+        private static readonly Pen ThumbnailStroke = FrozenPen(Ink, 2.5);
+        private static readonly Pen TinyTextStroke = FrozenPen(Brush("#435B6C"), 1);
+        private static readonly Pen Guide = FrozenPen(Brush("#34B9E8"), 1, DashStyles.Dash);
         private static readonly Typeface Face = new Typeface("Microsoft YaHei UI");
         internal List<DetailPreviewPrimitive> Parts;
+        internal BitmapSource Thumbnail;
         internal Rect Extent = Rect.Empty, Range = Rect.Empty;
         internal bool ShowOrigin;
+        internal Point? SelectedOrigin, ReferenceOrigin;
         internal string Error;
+        private Matrix? _previewTransform;
+
+        static ExternalCadView() { Canvas.Freeze(); }
 
         protected override void OnRender(DrawingContext context)
         {
             var size = new Rect(RenderSize);
+            _previewTransform = null;
             context.DrawRectangle(Canvas, null, size);
-            if (!string.IsNullOrWhiteSpace(Error)) DrawText(context, Error, new Point(10, 10), 12);
-            if (Parts == null || (Parts.Count == 0 && Extent.IsEmpty) || RenderSize.Width < 30 || RenderSize.Height < 30) return;
+            if (Thumbnail != null)
+            {
+                var scale = Math.Min(size.Width / Thumbnail.PixelWidth, size.Height / Thumbnail.PixelHeight);
+                var width = Thumbnail.PixelWidth * scale;
+                var height = Thumbnail.PixelHeight * scale;
+                context.DrawImage(Thumbnail, new Rect((size.Width - width) / 2, (size.Height - height) / 2, width, height));
+                return;
+            }
+            _previewTransform = DrawPreview(context, size, Parts, Extent, Range, ShowOrigin, Error,
+                VisualTreeHelper.GetDpi(this).PixelsPerDip, origin: SelectedOrigin, reference: ReferenceOrigin);
+        }
+
+        internal bool TryPickPoint(Point screen, out Point point)
+        {
+            point = default;
+            if (!(_previewTransform is Matrix inverse) || !inverse.HasInverse || !new Rect(RenderSize).Contains(screen)) return false;
+            inverse.Invert();
+            point = inverse.Transform(screen);
+            return IsFinite(point);
+        }
+
+        internal static BitmapSource CreateThumbnail(List<DetailPreviewPrimitive> parts)
+        {
+            var visual = new DrawingVisual();
+            using (var context = visual.RenderOpen())
+                DrawPreview(context, new Rect(0, 0, ThumbnailWidth, ThumbnailHeight), parts, Rect.Empty, Rect.Empty, false, null, 1,
+                    ThumbnailStroke, MinimumThumbnailTextHeight);
+            var bitmap = new RenderTargetBitmap(ThumbnailWidth, ThumbnailHeight, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            bitmap.Freeze();
+            return bitmap;
+        }
+
+        internal static Task<BitmapSource> CreateThumbnailAsync(List<DetailPreviewPrimitive> parts)
+        {
+            var result = new TaskCompletionSource<BitmapSource>();
+            var thread = new Thread(() =>
+            {
+                try { result.SetResult(CreateThumbnail(parts)); }
+                catch (Exception error) { result.SetException(error); }
+                finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+            }) { IsBackground = true };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return result.Task;
+        }
+
+        private static Matrix? DrawPreview(DrawingContext context, Rect size, List<DetailPreviewPrimitive> parts, Rect extent,
+            Rect range, bool showOrigin, string error, double pixelsPerDip, Pen defaultStroke = null,
+            double minimumTextHeight = MinimumPreviewTextHeight, Point? origin = null, Point? reference = null)
+        {
+            defaultStroke = defaultStroke ?? Stroke;
+            var strokeWidth = defaultStroke.Thickness;
+            if (!string.IsNullOrWhiteSpace(error)) DrawText(context, error, new Point(10, 10), 12, pixelsPerDip);
+            if (parts == null || (parts.Count == 0 && extent.IsEmpty) || size.Width < 30 || size.Height < 30) return null;
+            var bounds = HasFiniteBounds(extent) ? extent : Rect.Empty;
+            var drawable = new List<DetailPreviewPrimitive>(parts.Count);
+            foreach (var part in parts)
+                if (TryInclude(part, ref bounds)) drawable.Add(part);
+            if (bounds.IsEmpty)
+            {
+                if (string.IsNullOrWhiteSpace(error)) DrawText(context, "无可预览图元", new Point(10, 10), 12, pixelsPerDip);
+                return null;
+            }
+            var marker = origin ?? new Point();
+            if (showOrigin) bounds.Union(reference ?? marker);
+            if (!HasFiniteBounds(bounds)) return null;
+            var scale = Math.Min((size.Width - 24) / Math.Max(1e-6, bounds.Width), (size.Height - 24) / Math.Max(1e-6, bounds.Height));
+            if (!IsFinite(scale) || scale <= 0) return null;
+            var transform = new Matrix(scale, 0, 0, -scale, size.Width / 2 - (bounds.Left + bounds.Width / 2) * scale,
+                size.Height / 2 + (bounds.Top + bounds.Height / 2) * scale);
+            Point ToScreen(double x, double y) => transform.Transform(new Point(x, y));
             context.PushClip(new RectangleGeometry(size));
-            var bounds = Extent;
-            foreach (var part in Parts) { bounds.Union(new Point(part.X1, part.Y1)); bounds.Union(new Point(part.X2, part.Y2)); }
-            if (ShowOrigin) bounds.Union(new Point(0, 0));
-            var scale = Math.Min((RenderSize.Width - 24) / Math.Max(1e-6, bounds.Width), (RenderSize.Height - 24) / Math.Max(1e-6, bounds.Height));
-            Point ToScreen(double x, double y) => new Point(RenderSize.Width / 2 + (x - bounds.Left - bounds.Width / 2) * scale,
-                RenderSize.Height / 2 - (y - bounds.Top - bounds.Height / 2) * scale);
-            foreach (var part in Parts)
+            var pens = new Dictionary<int, Pen>();
+            var isThumbnail = ReferenceEquals(defaultStroke, ThumbnailStroke);
+            TinyTextPixels tinyText = null;
+            var rasterLines = isThumbnail ? new Dictionary<(int, int, int, int), Pen>() : null;
+            StreamGeometry strokes = null;
+            StreamGeometryContext strokeWriter = null;
+            Pen strokePen = null;
+            void FlushLines()
+            {
+                if (strokeWriter == null) return;
+                ((IDisposable)strokeWriter).Dispose();
+                strokeWriter = null;
+                strokes.Freeze();
+                context.DrawGeometry(null, strokePen, strokes);
+            }
+            foreach (var part in drawable)
             {
                 var a = ToScreen(part.X1, part.Y1);
                 var b = ToScreen(part.X2, part.Y2);
-                if (part.Kind == DetailPreviewPrimitiveKind.Ellipse) context.DrawEllipse(null, Stroke, a + (b - a) / 2, Math.Abs(b.X - a.X) / 2, Math.Abs(b.Y - a.Y) / 2);
-                else if (part.Kind == DetailPreviewPrimitiveKind.Text) DrawText(context, part.Text,
-                    new Point(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y)), Math.Max(6, Math.Min(22, Math.Abs(b.Y - a.Y))));
-                else if (part.Kind == DetailPreviewPrimitiveKind.Line) context.DrawLine(Stroke, a, b);
+                if (!IsFinite(a) || !IsFinite(b)) continue;
+                if (part.Kind == DetailPreviewPrimitiveKind.Text && Math.Abs(b.Y - a.Y) < minimumTextHeight)
+                {
+                    if (isThumbnail)
+                    {
+                        if (tinyText == null) tinyText = new TinyTextPixels(size);
+                        tinyText.Add(new Rect(a, b));
+                    }
+                    continue;
+                }
+                var pen = defaultStroke;
+                if (part.Rgb.HasValue && !pens.TryGetValue(part.Rgb.Value, out pen))
+                {
+                    var rgb = part.Rgb.Value;
+                    var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+                    pen = new Pen(brush, strokeWidth);
+                    pen.Freeze();
+                    pens.Add(rgb, pen);
+                }
+                if (part.Kind == DetailPreviewPrimitiveKind.Line)
+                {
+                    if (rasterLines != null)
+                    {
+                        // Keep the original coordinates for drawing. The half-pixel key is only for duplicate detection.
+                        var ax = (int)Math.Round(a.X * 2);
+                        var ay = (int)Math.Round(a.Y * 2);
+                        var bx = (int)Math.Round(b.X * 2);
+                        var by = (int)Math.Round(b.Y * 2);
+                        var key = ax < bx || (ax == bx && ay <= by) ? (ax, ay, bx, by) : (bx, by, ax, ay);
+                        if (rasterLines.TryGetValue(key, out var previous) && previous == pen) continue;
+                        rasterLines[key] = pen;
+                    }
+                    if (strokeWriter == null || strokePen != pen)
+                    {
+                        FlushLines();
+                        strokes = new StreamGeometry();
+                        strokeWriter = strokes.Open();
+                        strokePen = pen;
+                    }
+                    strokeWriter.BeginFigure(a, false, false);
+                    strokeWriter.LineTo(b, true, false);
+                    continue;
+                }
+                FlushLines();
+                if (part.Kind == DetailPreviewPrimitiveKind.Fill)
+                {
+                    var geometry = new StreamGeometry { FillRule = FillRule.EvenOdd };
+                    using (var shape = geometry.Open())
+                        foreach (var loop in part.FillLoops)
+                        {
+                            shape.BeginFigure(ToScreen(loop[0].X, loop[0].Y), true, true);
+                            for (var index = 1; index < loop.Length; index++)
+                                shape.LineTo(ToScreen(loop[index].X, loop[index].Y), true, false);
+                        }
+                    context.PushOpacity(part.FillOpacity);
+                    context.DrawGeometry(pen.Brush, null, geometry);
+                    context.Pop();
+                }
+                else if (part.Kind == DetailPreviewPrimitiveKind.Ellipse) context.DrawEllipse(null, pen, a + (b - a) / 2, Math.Abs(b.X - a.X) / 2, Math.Abs(b.Y - a.Y) / 2);
+                else if (part.Kind == DetailPreviewPrimitiveKind.Text)
+                    DrawDrawingText(context, part.Text, new Rect(a, b), minimumTextHeight, pixelsPerDip, pen.Brush);
             }
-            if (!Range.IsEmpty) context.DrawRectangle(null, Guide, new Rect(ToScreen(Range.Left, Range.Top), ToScreen(Range.Right, Range.Bottom)));
-            if (ShowOrigin)
+            FlushLines();
+            tinyText?.Draw(context);
+            if (HasFiniteBounds(range))
             {
-                var p = ToScreen(0, 0);
-                context.DrawLine(Guide, p - new Vector(8, 0), p + new Vector(8, 0));
-                context.DrawLine(Guide, p - new Vector(0, 8), p + new Vector(0, 8));
+                var a = ToScreen(range.Left, range.Top);
+                var b = ToScreen(range.Right, range.Bottom);
+                if (IsFinite(a) && IsFinite(b)) context.DrawRectangle(null, Guide, new Rect(a, b));
             }
+            if (showOrigin)
+            {
+                var p = ToScreen(marker.X, marker.Y);
+                if (IsFinite(p))
+                {
+                    context.DrawLine(Guide, p - new Vector(8, 0), p + new Vector(8, 0));
+                    context.DrawLine(Guide, p - new Vector(0, 8), p + new Vector(0, 8));
+                }
+            }
+            context.Pop();
+            return transform;
+        }
+
+        private static bool TryInclude(DetailPreviewPrimitive part, ref Rect bounds)
+        {
+            if (part == null || !IsFinite(part.X1) || !IsFinite(part.Y1) || !IsFinite(part.X2) || !IsFinite(part.Y2))
+                return false;
+            var candidate = bounds;
+            candidate.Union(new Point(part.X1, part.Y1));
+            candidate.Union(new Point(part.X2, part.Y2));
+            if (part.Kind == DetailPreviewPrimitiveKind.Fill)
+            {
+                if (part.FillLoops == null || part.FillLoops.Length == 0 || !IsFinite(part.FillOpacity)
+                    || part.FillOpacity < 0 || part.FillOpacity > 1) return false;
+                foreach (var loop in part.FillLoops)
+                {
+                    if (loop == null || loop.Length < 3) return false;
+                    foreach (var point in loop)
+                    {
+                        if (!IsFinite(point.X) || !IsFinite(point.Y)) return false;
+                        candidate.Union(new Point(point.X, point.Y));
+                    }
+                }
+            }
+            if (!HasFiniteBounds(candidate)) return false;
+            bounds = candidate;
+            return true;
+        }
+
+        private static bool IsFinite(double number) => !double.IsNaN(number) && !double.IsInfinity(number);
+        private static bool IsFinite(Point point) => IsFinite(point.X) && IsFinite(point.Y);
+        private static bool HasFiniteBounds(Rect bounds) => !bounds.IsEmpty
+            && IsFinite(bounds.Left) && IsFinite(bounds.Top) && IsFinite(bounds.Width) && IsFinite(bounds.Height)
+            && IsFinite(bounds.Right) && IsFinite(bounds.Bottom);
+
+        private static void DrawText(DrawingContext context, string text, Point point, double size, double pixelsPerDip, Brush ink = null)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !IsFinite(point) || !IsFinite(size) || size <= 0) return;
+            context.DrawText(new FormattedText(text, CultureInfo.CurrentCulture, System.Windows.FlowDirection.LeftToRight, Face, size, ink ?? Ink,
+                pixelsPerDip), point);
+        }
+
+        private static void DrawDrawingText(DrawingContext context, string text, Rect bounds, double minimumHeight,
+            double pixelsPerDip, Brush ink)
+        {
+            if (string.IsNullOrWhiteSpace(text) || bounds.Width <= 0) return;
+            const double fontSize = 12;
+            var label = new FormattedText(text, CultureInfo.CurrentCulture, System.Windows.FlowDirection.LeftToRight,
+                Face, fontSize, ink, pixelsPerDip);
+            var scale = Math.Min(bounds.Width / Math.Max(1, label.WidthIncludingTrailingWhitespace), bounds.Height / Math.Max(1, label.Height));
+            if (fontSize * scale < minimumHeight * .8) return;
+            context.PushTransform(new MatrixTransform(scale, 0, 0, scale, bounds.X, bounds.Y));
+            context.DrawText(label, new Point());
             context.Pop();
         }
 
-        private void DrawText(DrawingContext context, string text, Point point, double size)
+        private static Pen FrozenPen(Brush ink, double thickness, DashStyle dashes = null)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
-            context.DrawText(new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, size, Ink,
-                VisualTreeHelper.GetDpi(this).PixelsPerDip), point);
+            var pen = new Pen(ink, thickness);
+            if (dashes != null) pen.DashStyle = dashes;
+            pen.Freeze();
+            return pen;
+        }
+
+        private sealed class TinyTextPixels
+        {
+            private const int Step = 3;
+            private readonly bool[,] _rows;
+
+            internal TinyTextPixels(Rect size) { _rows = new bool[(int)Math.Ceiling(size.Height / Step), (int)Math.Ceiling(size.Width / Step)]; }
+
+            internal void Add(Rect bounds)
+            {
+                if (bounds.Width < 1 || bounds.Height < .35) return;
+                var row = (int)Math.Floor((bounds.Y + bounds.Height / 2) / Step);
+                if (row < 0 || row >= _rows.GetLength(0)) return;
+                var first = Math.Max(0, (int)Math.Floor(bounds.Left / Step));
+                var last = Math.Min(_rows.GetLength(1) - 1, (int)Math.Floor(bounds.Right / Step));
+                for (var column = first; column <= last; column++) _rows[row, column] = true;
+            }
+
+            internal void Draw(DrawingContext context)
+            {
+                var marks = new StreamGeometry();
+                using (var writer = marks.Open())
+                {
+                    for (var row = 0; row < _rows.GetLength(0); row++)
+                    {
+                        var start = -1;
+                        for (var column = 0; column <= _rows.GetLength(1); column++)
+                        {
+                            if (column < _rows.GetLength(1) && _rows[row, column])
+                            {
+                                if (start < 0) start = column;
+                            }
+                            else if (start >= 0)
+                            {
+                                var y = row * Step + 1.5;
+                                writer.BeginFigure(new Point(start * Step, y), false, false);
+                                writer.LineTo(new Point(column * Step, y), true, false);
+                                start = -1;
+                            }
+                        }
+                    }
+                }
+                context.DrawGeometry(null, TinyTextStroke, marks);
+            }
         }
     }
 }

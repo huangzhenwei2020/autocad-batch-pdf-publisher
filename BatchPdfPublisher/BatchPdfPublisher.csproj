@@ -102,6 +102,10 @@
     <Compile Include="Features\**\*.cs" Exclude="Features\Frames\Views\FrameRegistrationWindow.xaml.cs" />
     <Compile Include="Features\Frames\Views\FrameRegistrationWindow.xaml.cs"><DependentUpon>FrameRegistrationWindow.xaml</DependentUpon></Compile>
     <Page Include="Features\Frames\Views\FrameRegistrationWindow.xaml" />
+    <Page Include="Features\ExternalLibrary\ExternalCadCaptureForm.xaml" />
+    <Page Include="Features\ExternalLibrary\ExternalCadLibraryForm.xaml" />
+    <Page Include="Features\ExternalLibrary\ExternalCadBlockCaptureStyles.xaml" />
+    <Page Include="Features\ExternalLibrary\ExternalCadBlockCaptureForm.xaml" />
     <Page Include="Features\Publishing\Views\Wpf\*.xaml" />
     <Page Include="Features\BuildingModel\Views\BuildingModelChoiceWindow.xaml" />
     <Page Include="Features\BuildingModel\Views\BuildingModelBatchWindow.xaml" />

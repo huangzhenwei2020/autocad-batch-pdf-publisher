@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Geometry;
@@ -14,22 +15,31 @@ namespace BatchPdfPublisher.Services
 {
     internal static class ExternalCadPreview
     {
+        private const int DragBudget = 6000;
+
         internal static IEnumerable<DetailPreviewPrimitive> Asset(ExternalCadAsset asset, Point3d anchor, double x, double y, double factor,
-            int turns = 0, int limit = int.MaxValue)
+            int turns = 0)
         {
-            foreach (var original in Sample(asset.Preview, limit))
+            foreach (var original in asset.Preview)
             {
-                var a = Rotate((original.X1 - anchor.X) * factor, (original.Y1 - anchor.Y) * factor, turns);
-                var b = Rotate((original.X2 - anchor.X) * factor, (original.Y2 - anchor.Y) * factor, turns);
-                yield return ExternalCadSheet.Shape(original.Kind, x + a.X, y + a.Y, x + b.X, y + b.Y, original.Text);
+                Point2d MovePoint(Point2d point)
+                {
+                    var p = Rotate((point.X - anchor.X) * factor, (point.Y - anchor.Y) * factor, turns);
+                    return new Point2d(x + p.X, y + p.Y);
+                }
+                yield return Transform(original, MovePoint);
             }
         }
 
-        internal static IEnumerable<DetailPreviewPrimitive> Sample(IReadOnlyList<DetailPreviewPrimitive> parts, int limit)
+        internal static DetailPreviewPrimitive Transform(DetailPreviewPrimitive original, Func<Point2d, Point2d> move)
         {
-            var count = Math.Min(parts.Count, limit);
-            for (var index = 0; index < count; index++)
-                yield return parts[count <= 1 ? 0 : (int)((long)index * (parts.Count - 1) / (count - 1))];
+            var a = move(new Point2d(original.X1, original.Y1));
+            var b = move(new Point2d(original.X2, original.Y2));
+            var part = ExternalCadSheet.Shape(original.Kind, a.X, a.Y, b.X, b.Y, original.Text);
+            part.Rgb = original.Rgb;
+            part.FillOpacity = original.FillOpacity;
+            part.FillLoops = original.FillLoops?.Select(loop => loop.Select(move).ToArray()).ToArray();
+            return part;
         }
 
         internal static Point2d Rotate(double x, double y, int turns)
@@ -48,39 +58,64 @@ namespace BatchPdfPublisher.Services
         internal static List<DetailPreviewPrimitive> Frame(Document doc, FrameDefinition frame, int scale)
         {
             if (frame == null) return new List<DetailPreviewPrimitive>();
-            var path = FrameTemplatePaths.ExistingSnapshot(frame);
-            using (var snapshot = path == null ? null : ExternalCadLibrary.OpenDrawing(path))
+            using (var read = doc.Database.TransactionManager.StartOpenCloseTransaction())
             {
-                var database = snapshot ?? doc.Database;
-                using (var transaction = database.TransactionManager.StartOpenCloseTransaction())
-                {
-                    var table = (BlockTable)transaction.GetObject(database.BlockTableId, OpenMode.ForRead);
-                    var name = snapshot == null ? frame.BlockName : BlockTableRecord.ModelSpace;
-                    if (!table.Has(name)) throw new InvalidOperationException("此图框缺少可用模板，请先补齐登记图框。");
-                    var record = (BlockTableRecord)transaction.GetObject(table[name], OpenMode.ForRead);
-                    var placement = FrameBlockPlacementService.Measure(record, transaction, frame, scale);
-                    var preview = new List<DetailPreviewPrimitive>();
-                    foreach (ObjectId id in record)
-                        DetailLayoutService.CapturePreview(transaction.GetObject(id, OpenMode.ForRead) as Entity, preview, 0, true);
-                    return preview.Where(part => part.Kind != DetailPreviewPrimitiveKind.Box).Select(part =>
-                        ExternalCadSheet.Shape(part.Kind,
-                            (part.X1 - placement.DefinitionMinimum.X) * placement.Factor, (part.Y1 - placement.DefinitionMinimum.Y) * placement.Factor,
-                            (part.X2 - placement.DefinitionMinimum.X) * placement.Factor, (part.Y2 - placement.DefinitionMinimum.Y) * placement.Factor, part.Text)).ToList();
-                }
+                var blocks = (BlockTable)read.GetObject(doc.Database.BlockTableId, OpenMode.ForRead);
+                var current = FrameTemplateStore.FindCurrentDefinition(blocks, read, frame);
+                if (current != null) return ReadFrame(current, read, frame, scale);
+            }
+
+            var path = FrameTemplatePaths.ExistingSnapshot(frame);
+            if (path == null) throw new InvalidOperationException("此图框缺少可用模板，请先补齐登记图框。");
+            using (var snapshot = ExternalCadLibrary.OpenDrawing(path))
+            using (var read = snapshot.TransactionManager.StartOpenCloseTransaction())
+            {
+                var record = (BlockTableRecord)read.GetObject(SymbolUtilityServices.GetBlockModelSpaceId(snapshot), OpenMode.ForRead);
+                return ReadFrame(record, read, frame, scale);
             }
         }
 
-        internal static IEnumerable<DetailPreviewPrimitive> Page(ExternalCadSheet sheet, int page, IReadOnlyList<DetailPreviewPrimitive> frame,
-            int limit = 4500)
+        private static List<DetailPreviewPrimitive> ReadFrame(BlockTableRecord definition, Transaction read, FrameDefinition frame, int scale)
         {
-            var slots = sheet.Slots.Where(slot => slot.Page == page).ToList();
-            var frameBudget = Math.Min(frame.Count, limit / 4);
-            var slotBudget = Math.Max(1, (limit - frameBudget) / Math.Max(1, slots.Count));
-            foreach (var part in Sample(frame, frameBudget)) yield return part;
-            foreach (var slot in slots)
+            var placement = FrameBlockPlacementService.Measure(definition, read, frame, scale);
+            return ExternalCadThumbnail.Capture(definition.Cast<ObjectId>(), read, frame: true)
+                .Select(part => Transform(part, p => new Point2d((p.X - placement.DefinitionMinimum.X) * placement.Factor,
+                    (p.Y - placement.DefinitionMinimum.Y) * placement.Factor))).ToList();
+        }
+
+        internal static IEnumerable<DetailPreviewPrimitive> Page(ExternalCadSheet sheet, int page, IReadOnlyList<DetailPreviewPrimitive> frame)
+        {
+            foreach (var part in frame) yield return part;
+            foreach (var slot in sheet.Slots.Where(slot => slot.Page == page))
             {
                 foreach (var part in Asset(slot.Asset, slot.Asset.Bounds.MinPoint, slot.X, slot.Y,
-                    ExternalCadLibrary.ToUnits(slot.Asset.Units, UnitsValue.Millimeters), limit: slotBudget)) yield return part;
+                    ExternalCadLibrary.ToUnits(slot.Asset.Units, UnitsValue.Millimeters))) yield return part;
+                foreach (var part in ExternalCadSheet.Label(slot.Title, slot.Number, sheet.Scale, slot.X + slot.Width / 2, slot.Y))
+                    yield return part;
+            }
+        }
+
+        internal static IEnumerable<DetailPreviewPrimitive> BatchPlacement(ExternalCadSheet sheet, IReadOnlyList<DetailPreviewPrimitive> frame)
+        {
+            var detailed = GeometryCost(frame) * sheet.PageCount + sheet.Slots.Sum(slot => GeometryCost(slot.Asset.Preview)) <= DragBudget;
+            for (var page = 0; page < sheet.PageCount; page++)
+            {
+                var offset = page * (sheet.PageWidth + sheet.PageGap);
+                var parts = detailed ? Page(sheet, page, frame) : PageOutlines(sheet, page);
+                foreach (var part in parts) yield return Transform(part, p => new Point2d(p.X + offset, p.Y));
+            }
+        }
+
+        private static IEnumerable<DetailPreviewPrimitive> PageOutlines(ExternalCadSheet sheet, int page)
+        {
+            if (sheet.Frame != null)
+                foreach (var line in Outline(Point2d.Origin, new Point2d(sheet.PageWidth, sheet.PageHeight))) yield return line;
+            foreach (var slot in sheet.Slots.Where(slot => slot.Page == page))
+            {
+                var size = slot.Asset.Bounds.MaxPoint - slot.Asset.Bounds.MinPoint;
+                var factor = ExternalCadLibrary.ToUnits(slot.Asset.Units, UnitsValue.Millimeters);
+                foreach (var line in Outline(new Point2d(slot.X, slot.Y), new Point2d(slot.X + size.X * factor, slot.Y + size.Y * factor)))
+                    yield return line;
                 foreach (var part in ExternalCadSheet.Label(slot.Title, slot.Number, sheet.Scale, slot.X + slot.Width / 2, slot.Y))
                     yield return part;
             }
@@ -89,11 +124,23 @@ namespace BatchPdfPublisher.Services
         internal static IEnumerable<DetailPreviewPrimitive> Single(ExternalCadSheet sheet, ExternalCadAsset asset, int turns)
         {
             var factor = ExternalCadLibrary.ToUnits(asset.Units, UnitsValue.Millimeters);
-            foreach (var part in Asset(asset, asset.Base, 0, 0, factor, turns, 500)) yield return part;
             var a = Rotate((asset.Bounds.MinPoint.X - asset.Base.X) * factor, (asset.Bounds.MinPoint.Y - asset.Base.Y) * factor, turns);
             var b = Rotate((asset.Bounds.MaxPoint.X - asset.Base.X) * factor, (asset.Bounds.MaxPoint.Y - asset.Base.Y) * factor, turns);
-            foreach (var part in ExternalCadSheet.Label(sheet.Title ? sheet.SingleTitle : null, sheet.Number ? sheet.SingleNumber : null,
+            var parts = GeometryCost(asset.Preview) <= DragBudget ? Asset(asset, asset.Base, 0, 0, factor, turns) : Outline(a, b);
+            foreach (var part in parts) yield return part;
+            foreach (var part in ExternalCadSheet.Label(sheet.Title && !asset.HasNativeTitle ? sheet.SingleTitle : null, sheet.Number ? sheet.SingleNumber : null,
                 sheet.Scale, (a.X + b.X) / 2, Math.Min(a.Y, b.Y))) yield return part;
+        }
+
+        private static long GeometryCost(IEnumerable<DetailPreviewPrimitive> parts) =>
+            parts.Sum(part => 1L + (part.FillLoops?.Sum(loop => (long)loop.Length) ?? 0));
+
+        private static IEnumerable<DetailPreviewPrimitive> Outline(Point2d a, Point2d b)
+        {
+            yield return ExternalCadSheet.Shape(DetailPreviewPrimitiveKind.Line, a.X, a.Y, b.X, a.Y);
+            yield return ExternalCadSheet.Shape(DetailPreviewPrimitiveKind.Line, b.X, a.Y, b.X, b.Y);
+            yield return ExternalCadSheet.Shape(DetailPreviewPrimitiveKind.Line, b.X, b.Y, a.X, b.Y);
+            yield return ExternalCadSheet.Shape(DetailPreviewPrimitiveKind.Line, a.X, b.Y, a.X, a.Y);
         }
     }
 
@@ -170,9 +217,28 @@ namespace BatchPdfPublisher.Services
         protected override bool WorldDraw(WorldDraw draw)
         {
             if (draw.Geometry == null) return true;
-            draw.SubEntityTraits.Color = 4;
             foreach (var part in _preview)
             {
+                var rgb = part.Rgb.GetValueOrDefault();
+                var color = part.Rgb.HasValue ? new EntityColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)
+                    : new EntityColor(ColorMethod.ByAci, 7);
+                draw.SubEntityTraits.TrueColor = color;
+                if (part.Kind == DetailPreviewPrimitiveKind.Fill)
+                {
+                    foreach (var loop in part.FillLoops)
+                    {
+                        for (var index = 0; index < loop.Length; index++)
+                        {
+                            var start = loop[index];
+                            var end = loop[(index + 1) % loop.Length];
+                            if (start != end && Finite(start.X, start.Y) && Finite(end.X, end.Y))
+                                draw.Geometry.WorldLine(_point + new Vector3d(start.X * _unit, start.Y * _unit, 0),
+                                    _point + new Vector3d(end.X * _unit, end.Y * _unit, 0));
+                        }
+                    }
+                    continue;
+                }
+                if (!Finite(part.X1, part.Y1) || !Finite(part.X2, part.Y2)) continue;
                 var a = _point + new Vector3d(part.X1 * _unit, part.Y1 * _unit, 0);
                 var b = _point + new Vector3d(part.X2 * _unit, part.Y2 * _unit, 0);
                 if (part.Kind == DetailPreviewPrimitiveKind.Ellipse)
@@ -184,14 +250,14 @@ namespace BatchPdfPublisher.Services
                 {
                     var height = Math.Abs(b.Y - a.Y);
                     if (height > 1e-7 && !string.IsNullOrWhiteSpace(part.Text))
-                    {
-                        using (var text = new DBText { Position = a, TextString = part.Text, Height = height, ColorIndex = 4 })
-                            draw.Geometry.Draw(text);
-                    }
+                        draw.Geometry.Text(a, Vector3d.ZAxis, Vector3d.XAxis, height, 1, 0, part.Text);
                 }
                 else if (!a.IsEqualTo(b)) draw.Geometry.WorldLine(a, b);
             }
             return true;
         }
+
+        private static bool Finite(double x, double y) =>
+            !double.IsNaN(x) && !double.IsInfinity(x) && !double.IsNaN(y) && !double.IsInfinity(y);
     }
 }

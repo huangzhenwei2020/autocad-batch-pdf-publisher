@@ -83,21 +83,11 @@ namespace BatchPdfPublisher.Services
                 using (var transaction = database.TransactionManager.StartOpenCloseTransaction())
                 {
                     var blocks = (BlockTable)transaction.GetObject(database.BlockTableId, OpenMode.ForRead);
-                    var alias = FrameIdentityService.CompanyBlockAlias(frame);
-                    if (alias != null && blocks.Has(alias))
-                    {
-                        var aliasRecord = (BlockTableRecord)transaction.GetObject(blocks[alias], OpenMode.ForRead);
-                        if (MatchingSignature(aliasRecord, transaction, frame) == null)
-                            throw new InvalidOperationException("当前图纸的公司图框块已修改，请在 CAD 中重命名该块后重新插入。");
-                        return aliasRecord.ObjectId;
-                    }
+                    var existing = FindCurrentDefinition(blocks, transaction, frame);
+                    if (existing != null) return existing.ObjectId;
                     if (blocks.Has(frame.BlockName))
-                    {
-                        var record = (BlockTableRecord)transaction.GetObject(blocks[frame.BlockName], OpenMode.ForRead);
-                        if (!frame.IsCompanyFrame || MatchingSignature(record, transaction, frame) != null)
-                            return record.ObjectId;
-                        importName = alias ?? throw new InvalidOperationException("同名公司图框缺少有效的登记编号，请重新保存该图框登记。");
-                    }
+                        importName = FrameIdentityService.CompanyBlockAlias(frame)
+                            ?? throw new InvalidOperationException("同名公司图框缺少有效的登记编号，请重新保存该图框登记。");
                 }
                 if (FrameTemplatePaths.ExistingSnapshot(frame) == null)
                 {
@@ -106,6 +96,21 @@ namespace BatchPdfPublisher.Services
                 return ImportTemplate(database, frame, importName);
             }
         }
+        internal static BlockTableRecord FindCurrentDefinition(BlockTable blocks, Transaction transaction, FrameDefinition frame)
+        {
+            var alias = FrameIdentityService.CompanyBlockAlias(frame);
+            if (alias != null && blocks.Has(alias))
+            {
+                var aliasRecord = (BlockTableRecord)transaction.GetObject(blocks[alias], OpenMode.ForRead);
+                if (MatchingSignature(aliasRecord, transaction, frame) == null)
+                    throw new InvalidOperationException("当前图纸的公司图框块已修改，请在 CAD 中重命名该块后重新插入。");
+                return aliasRecord;
+            }
+            if (!blocks.Has(frame.BlockName)) return null;
+            var record = (BlockTableRecord)transaction.GetObject(blocks[frame.BlockName], OpenMode.ForRead);
+            return !frame.IsCompanyFrame || MatchingSignature(record, transaction, frame) != null ? record : null;
+        }
+
         public static bool TryPrepare(Document document, FrameDefinition frame, out string error)
         {
             try { EnsureAvailable(document, frame); error = null; return true; }

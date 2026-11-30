@@ -78,7 +78,7 @@ namespace BatchPdfPublisher.Services
                     images.Add(FeatureIds[index], Rasterize(image, 32));
                     SmallImages.Add(FeatureIds[index], Rasterize(image, 16));
                 }
-                foreach (var id in new[] { "building_export", "building_place_view", "building_opening_types", "building_open_studio", "line_correction", "dimension_edit" })
+                foreach (var id in new[] { "building_export", "building_place_view", "building_opening_types", "building_open_studio", "line_correction", "dimension_edit", "external_cad_library" })
                 {
                     var icon = CreateBuildingIcon(id);
                     ScaledImages.Add(id, icon);
@@ -88,9 +88,6 @@ namespace BatchPdfPublisher.Services
                 images.Add("building_component_library", images["building_opening_types"]);
                 ScaledImages.Add("building_component_library", ScaledImages["building_opening_types"]);
                 SmallImages.Add("building_component_library", SmallImages["building_opening_types"]);
-                images.Add("external_cad_library", images["building_opening_types"]);
-                ScaledImages.Add("external_cad_library", ScaledImages["building_opening_types"]);
-                SmallImages.Add("external_cad_library", SmallImages["building_opening_types"]);
                 foreach (var alias in new Dictionary<string, string>
                 {
                     { "room_statistics", "cad_table_xlsx" },
@@ -114,12 +111,14 @@ namespace BatchPdfPublisher.Services
             using (var drawing = visual.RenderOpen())
             {
                 drawing.PushTransform(new ScaleTransform(4, 4));
-                var top = id == "line_correction" ? Color.FromRgb(53, 198, 177)
+                var top = id == "external_cad_library" ? Color.FromRgb(77, 183, 230)
+                    : id == "line_correction" ? Color.FromRgb(53, 198, 177)
                     : id == "building_export" ? Color.FromRgb(49, 191, 250)
                     : id == "building_place_view" ? Color.FromRgb(96, 155, 255)
                     : id == "building_opening_types" ? Color.FromRgb(48, 218, 191)
                     : Color.FromRgb(144, 125, 255);
-                var bottom = id == "line_correction" ? Color.FromRgb(0, 111, 135)
+                var bottom = id == "external_cad_library" ? Color.FromRgb(23, 83, 134)
+                    : id == "line_correction" ? Color.FromRgb(0, 111, 135)
                     : id == "building_export" ? Color.FromRgb(0, 95, 220)
                     : id == "building_place_view" ? Color.FromRgb(35, 79, 206)
                     : id == "building_opening_types" ? Color.FromRgb(0, 141, 172)
@@ -130,7 +129,12 @@ namespace BatchPdfPublisher.Services
                 drawing.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)), null,
                     new Rect(3.5, 3.5, 25, 10), 5, 5);
                 var white = new Pen(Brushes.White, 1.8) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-                if (id == "dimension_edit")
+                if (id == "external_cad_library")
+                {
+                    DrawPath(drawing, white, "M 6,23 L 6,10 13,10 15,12 25,12 25,14 M 6,23 L 9,15 27,15 24,25 8,25 Z");
+                    DrawPath(drawing, white, "M 13,20 L 17,17.5 21,20 17,22.5 Z");
+                }
+                else if (id == "dimension_edit")
                 {
                     DrawPath(drawing, white, "M 7,8 L 7,25 M 16,13 L 16,25 M 25,8 L 25,25 M 5,21 L 27,21 M 5,23 L 9,19 M 14,23 L 18,19 M 23,23 L 27,19");
                     drawing.DrawEllipse(Brushes.White, null, new Point(16, 8), 1.7, 1.7);

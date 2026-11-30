@@ -601,12 +601,7 @@ namespace BatchPdfPublisher.Services
 
         private static void TryReadDrawingName(Entity entity, ref string title, ref string scale)
         {
-            var texts = new List<string>();
-            var exploded = new DBObjectCollection();
-            try { entity.Explode(exploded); CollectExplodedText(exploded, texts, 0); }
-            catch { }
-            finally { foreach (DBObject value in exploded) value.Dispose(); }
-            foreach (var raw in texts)
+            foreach (var raw in ReadExplodedText(entity))
             {
                 var value = CleanText(raw);
                 if (string.IsNullOrWhiteSpace(value)) continue;
@@ -627,18 +622,33 @@ namespace BatchPdfPublisher.Services
             }
         }
 
-        private static void CollectExplodedText(DBObjectCollection values, IList<string> output, int depth)
+        internal static List<string> ReadExplodedText(Entity entity, int maxDepth = 2, int maxParts = int.MaxValue)
+        {
+            var texts = new List<string>();
+            using (var exploded = new DBObjectCollection())
+            {
+                try { entity.Explode(exploded); CollectExplodedText(exploded, texts, maxDepth, ref maxParts); }
+                catch (Autodesk.AutoCAD.Runtime.Exception) { }
+                finally { foreach (DBObject value in exploded) value.Dispose(); }
+            }
+            return texts;
+        }
+
+        private static void CollectExplodedText(DBObjectCollection values, IList<string> output, int depth, ref int remaining)
         {
             foreach (DBObject value in values)
             {
+                if (remaining-- <= 0) return;
                 var text = value as DBText; if (text != null) { output.Add(text.TextString); continue; }
-                var mtext = value as MText; if (mtext != null) { output.Add(mtext.Contents); continue; }
+                var mtext = value as MText; if (mtext != null) { output.Add(mtext.Text); continue; }
                 var entity = value as Entity;
-                if (entity == null || depth >= 2) continue;
-                var nested = new DBObjectCollection();
-                try { entity.Explode(nested); CollectExplodedText(nested, output, depth + 1); }
-                catch { }
-                finally { foreach (DBObject child in nested) child.Dispose(); }
+                if (entity == null || depth == 0) continue;
+                using (var nested = new DBObjectCollection())
+                {
+                    try { entity.Explode(nested); CollectExplodedText(nested, output, depth - 1, ref remaining); }
+                    catch (Autodesk.AutoCAD.Runtime.Exception) { }
+                    finally { foreach (DBObject child in nested) child.Dispose(); }
+                }
             }
         }
 

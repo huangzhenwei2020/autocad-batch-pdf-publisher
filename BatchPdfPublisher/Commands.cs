@@ -250,6 +250,7 @@ namespace BatchPdfPublisher
             CadComponentLibraryService.Execute(Application.DocumentManager.MdiActiveDocument);
         }
 
+        [CommandMethod("AAA")]
         [CommandMethod("WLEXTERNALLIB")]
         public void OpenExternalCadLibrary()
         {
