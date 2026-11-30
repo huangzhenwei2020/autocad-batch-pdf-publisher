@@ -38,7 +38,6 @@ namespace BatchPdfPublisher.Services
                 SetRange(frame, left, right, top, bottom);
                 return;
             }
-            SetRange(frame, left, right, top, bottom);
             var frames = store.LoadFrames();
             var stored = frames.FirstOrDefault(value => value != null
                 && ((!string.IsNullOrWhiteSpace(frame.RegistrationId) && string.Equals(value.RegistrationId, frame.RegistrationId, StringComparison.OrdinalIgnoreCase))
@@ -46,11 +45,12 @@ namespace BatchPdfPublisher.Services
             if (stored == null) throw new InvalidOperationException("未找到当前图框登记，无法写入排版范围。");
             SetRange(stored, left, right, top, bottom);
             store.SaveFrames(frames);
+            SetRange(frame, left, right, top, bottom);
         }
 
-        public static bool PromptAndSaveRange(Document document, FrameDefinition frame)
+        public static bool PromptAndSaveRange(Document document, FrameDefinition frame, bool confirmCompanyUpdate = true)
         {
-            if (document == null || frame == null || !ConfirmCompanyRangeUpdate(frame)) return false;
+            if (document == null || frame == null || (confirmCompanyUpdate && !ConfirmCompanyRangeUpdate(frame))) return false;
             var anchor = DetailLayoutService.InsertFrameForRange(document, frame, 1);
             if (anchor == null) return false;
             var selected = DetailLayoutService.PromptLayoutRange(document, frame, 1, anchor, new DetailLayoutOptions());
@@ -65,6 +65,12 @@ namespace BatchPdfPublisher.Services
                 "写入后，使用「" + frame.CompanyName + "」此图框的项目都会使用新的排版范围。继续吗？", "更新公司图框",
                 System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question,
                 System.Windows.Forms.MessageBoxDefaultButton.Button2) == System.Windows.Forms.DialogResult.Yes;
+
+        internal static bool ConfirmCompanyRangeUpdate(FrameDefinition frame, System.Windows.Window owner) =>
+            !frame.IsCompanyFrame || System.Windows.MessageBox.Show(owner,
+                "写入后，使用「" + frame.CompanyName + "」此图框的项目都会使用新的排版范围。继续吗？", "更新公司图框",
+                System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question,
+                System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes;
 
         public static string Describe(FrameDefinition frame)
         {

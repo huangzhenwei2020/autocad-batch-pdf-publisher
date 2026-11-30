@@ -87,10 +87,12 @@ namespace BatchPdfPublisher.Services
             {
                 string value;
                 var shortcut = Normalize(values != null && values.TryGetValue(feature.Id, out value) ? value : feature.DefaultShortcut);
-                if (!IsValid(shortcut)) throw new InvalidOperationException("“" + feature.Name + "”的快捷键格式无效。快捷键必须以字母开头，只能包含大写字母、数字、连字符或下划线，长度为 2–16 位（例如 GC、WL-GC、GC_1）。");
+                if (!(shortcut.Length == 0 && string.IsNullOrEmpty(feature.DefaultShortcut)) && !IsValid(shortcut))
+                    throw new InvalidOperationException("“" + feature.Name + "”的快捷键格式无效。快捷键必须以字母开头，只能包含大写字母、数字、连字符或下划线，长度为 2–16 位（例如 GC、WL-GC、GC_1）。");
                 normalized[feature.Id] = shortcut;
             }
-            var duplicate = normalized.GroupBy(x => x.Value, StringComparer.OrdinalIgnoreCase).FirstOrDefault(x => x.Count() > 1);
+            var duplicate = normalized.Where(x => x.Value.Length != 0)
+                .GroupBy(x => x.Value, StringComparer.OrdinalIgnoreCase).FirstOrDefault(x => x.Count() > 1);
             if (duplicate != null)
             {
                 var names = duplicate.Select(x => FeatureRegistry.Find(x.Key).Name);

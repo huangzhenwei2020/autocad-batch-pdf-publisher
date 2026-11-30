@@ -294,7 +294,8 @@ namespace BatchPdfPublisher.Views
             {
                 Selected = x.Selected, GenerateFireRescueElevation = x.GenerateFireRescueElevation, Sequence = x.Sequence, Code = x.Code, CadRegistrationCode = x.CadRegistrationCode, CadRegistrationSill = x.CadRegistrationSill, SourceCategory = x.SourceCategory, Width = x.Width, Height = x.Height, Quantity = x.Quantity,
                 SourceNote = x.SourceNote, Material = x.Material, AtlasName = x.AtlasName, AtlasNameExplicitlySelected = x.AtlasNameExplicitlySelected, Remarks = x.Remarks, SillHeight = x.SillHeight, SillHeightSuppressed = x.SillHeightSuppressed, SillHeightFromCadRegistration = x.SillHeightFromCadRegistration,
-                ElevationType = x.ElevationType, DivisionPreset = x.DivisionPreset, OpeningMode = x.OpeningMode, HasInstallationGap = x.HasInstallationGap, InstallationGap = x.InstallationGap,
+                ElevationType = DoorWindowElevationSuggestionService.CorrectWindowClass(x.Code, x.ElevationType),
+                DivisionPreset = x.DivisionPreset, OpeningMode = x.OpeningMode, HasInstallationGap = x.HasInstallationGap, InstallationGap = x.InstallationGap,
                 HasOuterFrame = x.HasOuterFrame, OuterFrameWidth = x.OuterFrameWidth, HasMullion = x.HasMullion, MullionWidth = x.MullionWidth, DoorFrameType = x.DoorFrameType, DoorFrameWidth = x.DoorFrameWidth,
                 DrawingScale = x.DrawingScale, CustomColumnRatios = x.CustomColumnRatios, CustomRowRatios = x.CustomRowRatios, CustomColumnWidths = x.CustomColumnWidths,
                 CustomRowHeights = x.CustomRowHeights, CustomCellLayout = x.CustomCellLayout, CellOpeningModes = x.CellOpeningModes, DoorPlacement = x.DoorPlacement, DoorEdgeDistance = x.DoorEdgeDistance,
@@ -782,12 +783,42 @@ namespace BatchPdfPublisher.Views
             if ((_insertFrame.IsChecked == true))
             {
                 var saved = DoorWindowLayoutPreviewForm.LoadSavedMargins();
-                var preview = new DoorWindowLayoutPreviewForm(_document, ready, scale, null, saved.IncludeSchedule,
-                    saved.IncludeScheduleNotes, _useTianzhengTitle.IsChecked == true, PrepareOutputRows(_rows));
-                if (BppDialog.Show(preview, this) != true) return;
-                ready = preview.OrderedItems.ToList();
-                layoutOptions = preview.Options;
-                frame = preview.SelectedLayoutFrame;
+                var title = _useTianzhengTitle.IsChecked == true;
+                var scheduleRows = PrepareOutputRows(_rows);
+                string rangeStatus = null;
+                while (true)
+                {
+                    var preview = new DoorWindowLayoutPreviewForm(ready, scale, frame, saved.IncludeSchedule,
+                        saved.IncludeScheduleNotes, title, scheduleRows, rangeStatus);
+                    var insert = BppDialog.Show(preview, this) == true;
+                    if (!insert && !preview.RangeRequested) return;
+                    ready = preview.OrderedItems.ToList();
+                    layoutOptions = preview.Options;
+                    frame = preview.SelectedLayoutFrame;
+                    if (insert) break;
+
+                    saved = layoutOptions;
+                    title = saved.UseTianzhengTitle;
+                    var rangeSaved = false;
+                    Hide();
+                    try
+                    {
+                        if (!ReferenceEquals(Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument, _document))
+                            throw new InvalidOperationException("请切换回打开门窗立面的图纸后重新登记排版范围。");
+                        _document.Window.Focus();
+#if ACAD_R19
+                        using (_document.LockDocument())
+                            rangeSaved = FrameLayoutRangeService.PromptAndSaveRange(_document, frame, confirmCompanyUpdate: false);
+#else
+                        await CadCommandContext.ExecuteAsync(() =>
+                            rangeSaved = FrameLayoutRangeService.PromptAndSaveRange(_document, frame, confirmCompanyUpdate: false));
+#endif
+                        rangeStatus = rangeSaved ? "排版范围已保存。" : "已取消框选，排版范围保留。";
+                    }
+                    catch (Exception error) { rangeStatus = "登记排版范围失败：" + error.Message; }
+                    finally { Resume(); }
+                    if (_closed) return;
+                }
             }
             else
             {

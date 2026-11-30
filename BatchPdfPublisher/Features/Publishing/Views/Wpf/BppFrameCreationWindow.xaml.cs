@@ -320,8 +320,8 @@ namespace BatchPdfPublisher.Views
 
         private void Range_Click(object sender, RoutedEventArgs e)
         {
-            if (Frames.SelectedItem is FrameDefinition frame)
-                Execute(() => FrameLayoutRangeService.PromptAndSaveRange(SourceDocument, frame));
+            if (Frames.SelectedItem is FrameDefinition frame && FrameLayoutRangeService.ConfirmCompanyRangeUpdate(frame, this))
+                Execute(() => FrameLayoutRangeService.PromptAndSaveRange(SourceDocument, frame, confirmCompanyUpdate: false));
         }
 
         private void Color_Click(object sender, RoutedEventArgs e)

@@ -667,39 +667,71 @@ namespace WL.Stair.Cad2022
                 new Point2d(insertionPoint.X + line.Start.X, insertionPoint.Y + line.Start.Y),
                 new Point2d(insertionPoint.X + line.End.X, insertionPoint.Y + line.End.Y)
             }).ToArray();
-            var width = 0.4 * Math.Max(1, drawingScale);
             var count = offset.NumberOfVertices;
-            for (var index = 0; index < count; index++)
+            var segmentCount = offset.Closed ? count : count - 1;
+            if (segmentCount <= 0) return;
+
+            var openSegments = new bool[segmentCount];
+            var openEdgeTolerance = 0.5 * Math.Max(1, drawingScale) + 1.0;
+            for (var index = 0; index < segmentCount; index++)
             {
-                var next = (index + 1) % count;
-                if (!offset.Closed && next == 0) break;
+                if (edges.Length == 0) break;
                 var start = offset.GetPoint2dAt(index);
-                var end = offset.GetPoint2dAt(next);
+                var end = offset.GetPoint2dAt((index + 1) % count);
                 var middle = new Point2d((start.X + end.X) / 2.0, (start.Y + end.Y) / 2.0);
-                if (edges.Length > 0)
-                {
-                    var nearest = edges
-                        .Select(edge => DistanceToSegment(middle, edge[0], edge[1]))
-                        .Min();
-                    var nearestOpen = nearest <= 0.5 * Math.Max(1, drawingScale) + 1.0
-                        && edges.Any(edge =>
-                            Math.Abs(DistanceToSegment(middle, edge[0], edge[1]) - nearest) < 0.001
-                            && AreParallel(start, end, edge[0], edge[1]));
-                    if (nearestOpen) continue;
-                }
-                var segment = new Polyline(2)
-                {
-                    Layer = StructuralLayer,
-                    Closed = false
-                };
-                segment.AddVertexAt(0, start, 0, width, width);
-                segment.AddVertexAt(1, end, 0, width, width);
-                segment.SetStartWidthAt(0, width);
-                segment.SetEndWidthAt(0, width);
-                segment.ConstantWidth = width;
-                currentSpace.AppendEntity(segment);
-                transaction.AddNewlyCreatedDBObject(segment, true);
+                var nearest = edges.Min(edge => DistanceToSegment(middle, edge[0], edge[1]));
+                openSegments[index] = nearest <= openEdgeTolerance && edges.Any(edge =>
+                    Math.Abs(DistanceToSegment(middle, edge[0], edge[1]) - nearest) < 0.001
+                    && AreParallel(start, end, edge[0], edge[1]));
             }
+
+            var width = 0.4 * Math.Max(1, drawingScale);
+            var firstOpening = Array.IndexOf(openSegments, true);
+            if (firstOpening < 0)
+            {
+                RenderBoldRun(currentSpace, transaction, offset, 0, segmentCount, offset.Closed, width);
+                return;
+            }
+
+            // Start after an opening so a continuous run can cross vertex zero.
+            var first = offset.Closed ? (firstOpening + 1) % segmentCount : 0;
+            var walked = 0;
+            while (walked < segmentCount)
+            {
+                var start = (first + walked) % segmentCount;
+                if (openSegments[start])
+                {
+                    walked++;
+                    continue;
+                }
+
+                var length = 0;
+                do
+                {
+                    length++;
+                    walked++;
+                }
+                while (walked < segmentCount && !openSegments[(first + walked) % segmentCount]);
+
+                RenderBoldRun(currentSpace, transaction, offset, start, length, false, width);
+            }
+        }
+
+        private static void RenderBoldRun(BlockTableRecord currentSpace, Transaction transaction,
+            Polyline offset, int firstSegment, int segmentCount, bool closed, double width)
+        {
+            var vertexCount = closed ? segmentCount : segmentCount + 1;
+            var outline = new Polyline(vertexCount) { Layer = StructuralLayer };
+            for (var index = 0; index < vertexCount; index++)
+            {
+                var source = (firstSegment + index) % offset.NumberOfVertices;
+                var bulge = index < segmentCount ? offset.GetBulgeAt(source) : 0.0;
+                outline.AddVertexAt(index, offset.GetPoint2dAt(source), bulge, width, width);
+            }
+            outline.Closed = closed;
+            outline.ConstantWidth = width;
+            currentSpace.AppendEntity(outline);
+            transaction.AddNewlyCreatedDBObject(outline, true);
         }
 
         private static bool AreParallel(Point2d firstStart, Point2d firstEnd,

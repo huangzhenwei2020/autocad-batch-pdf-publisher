@@ -190,6 +190,9 @@ internal static class PublishPlanStoreTests
         Assert(updated.Id == firstCompany.Id && updated.Frames.Count == 2
             && updated.Frames.Single(frame => frame.RegistrationId == shared.RegistrationId).TemplateRelativePath == shared.TemplateRelativePath,
             "updating the same variant without a cached template discarded its existing usable template");
+        var updatedFrame = updated.Frames.Single(frame => frame.RegistrationId == shared.RegistrationId);
+        Assert(updatedFrame.HasLayoutRange && updatedFrame.LayoutLeftMargin == shared.LayoutLeftMargin,
+            "a project frame without a layout range erased the registered company range");
         projectA.CompanyFrameLibraryId = "unavailable-company";
         Assert(reload.ResolveFrames(projectA).Single() == overrideFrame, "missing company library should fall back to project frames");
         Console.WriteLine("PASS ReusesCompanyFrameLibrariesAcrossProjects");

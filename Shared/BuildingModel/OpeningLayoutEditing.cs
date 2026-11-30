@@ -70,12 +70,48 @@ namespace BatchPdfPublisher.BuildingModel
         }
         public bool SetCellSize(int index,double width,double height,out string error)
         {
-            error=null;if(index<0 || index>=Cells.Count || width<1 || height<1){error="请选择一格并输入有效尺寸。";return false;}
-            var cell=Cells[index];var trial=new OpeningLayoutEditing(Width,Height,Cells);
-            if(Math.Abs(width-(cell.Right-cell.Left))>.001 && !trial.MoveDivider(true,cell.Right,cell.Left+width,out error,(cell.Bottom+cell.Top)/2))return false;
-            cell=trial.Cells[index];
-            if(Math.Abs(height-(cell.Top-cell.Bottom))>.001 && !trial.MoveDivider(false,cell.Bottom,cell.Top-height,out error,(cell.Left+cell.Right)/2))return false;
+            error=null;if(index<0 || index>=Cells.Count || !Finite(width) || !Finite(height) || width<1 || height<1){error="请选择一格并输入有效尺寸。";return false;}
+            var trial=new OpeningLayoutEditing(Width,Height,Cells);
+            if(!trial.ResizeTrailingEdge(index,true,width,out error) || !trial.ResizeTrailingEdge(index,false,height,out error))return false;
+            var cell=trial.Cells[index];
+            if(Math.Abs(width-(cell.Right-cell.Left))>.001 || Math.Abs(height-(cell.Top-cell.Bottom))>.001)
+            {error="输入尺寸超出中梃可调整范围，相邻分格须至少保留 50 mm。";return false;}
             return Edit(cells=>{cells.Clear();cells.AddRange(trial.Cells);},out error);
+        }
+
+        private bool ResizeTrailingEdge(int index, bool vertical, double size, out string error)
+        {
+            error = null;
+            var cell = Cells[index];
+            var currentSize = vertical ? cell.Right - cell.Left : cell.Top - cell.Bottom;
+            if (Math.Abs(size - currentSize) <= .001) return true;
+
+            var coordinate = vertical ? cell.Right : cell.Bottom;
+            if (vertical ? coordinate >= Width - .05 : coordinate <= .05)
+            {
+                error = vertical ? "最右一格的宽度由左侧分格决定，请先调整左侧格宽。"
+                    : "最下一格的高度由上侧分格决定，请先调整上侧格高。";
+                return false;
+            }
+
+            var along = vertical ? (cell.Bottom + cell.Top) / 2 : (cell.Left + cell.Right) / 2;
+            if (!TryGetDividerTravel(vertical, coordinate, along, out var start, out var end, out var lower, out var upper,
+                out error, joinAtCrossings: false)) return false;
+
+            // A spanning panel can make this edge inseparable from a higher-priority panel.
+            if (Cells.Any(other => SharesDivider(other, vertical, coordinate, start, end)
+                && (other.Top > cell.Top + .05 || (Math.Abs(other.Top - cell.Top) <= .05 && other.Left < cell.Left - .05))))
+            {
+                error = "此中梃与左侧或上方分格共用。请先调整靠左或靠上的分格，以保留已定尺寸。";
+                return false;
+            }
+            var target = vertical ? cell.Left + size : cell.Top - size;
+            if (target < lower - .001 || target > upper + .001)
+            {
+                error = "输入尺寸超出中梃可调整范围，相邻分格须至少保留 50 mm。";
+                return false;
+            }
+            return MoveDividerEdges(vertical, coordinate, target, start, end, out error);
         }
         public bool Equalize(IEnumerable<int> indices,bool widths,out string error)
         {
@@ -135,19 +171,36 @@ namespace BatchPdfPublisher.BuildingModel
                 if(snappedLower<=snappedUpper){lower=snappedLower;upper=snappedUpper;}}
             target=Math.Max(lower,Math.Min(upper,target));
             LastDividerCoordinate=target;
-            return Edit(cells=> {
-                foreach(var c in cells.Where(c=>vertical ? c.Top>start+.05 && c.Bottom<end-.05 : c.Right>start+.05 && c.Left<end-.05))if(vertical) {
-                    if(Math.Abs(c.Left-coordinate)<.05)c.Left=target;
-                    if(Math.Abs(c.Right-coordinate)<.05)c.Right=target;
-                }else {
-                    if(Math.Abs(c.Bottom-coordinate)<.05)c.Bottom=target;
-                    if(Math.Abs(c.Top-coordinate)<.05)c.Top=target;
-                }
-            },out error);
+            return MoveDividerEdges(vertical, coordinate, target, start, end, out error);
         }
 
+        private bool MoveDividerEdges(bool vertical, double coordinate, double target, double start, double end, out string error)
+        {
+            return Edit(cells =>
+            {
+                foreach (var cell in cells.Where(value => SharesDivider(value, vertical, coordinate, start, end)))
+                {
+                    if (vertical)
+                    {
+                        if (Math.Abs(cell.Left - coordinate) < .05) cell.Left = target;
+                        if (Math.Abs(cell.Right - coordinate) < .05) cell.Right = target;
+                    }
+                    else
+                    {
+                        if (Math.Abs(cell.Bottom - coordinate) < .05) cell.Bottom = target;
+                        if (Math.Abs(cell.Top - coordinate) < .05) cell.Top = target;
+                    }
+                }
+            }, out error);
+        }
+
+        private static bool SharesDivider(DoorWindowLayoutCell cell, bool vertical, double coordinate, double start, double end) =>
+            vertical
+                ? cell.Top > start + .05 && cell.Bottom < end - .05 && (Math.Abs(cell.Left - coordinate) < .05 || Math.Abs(cell.Right - coordinate) < .05)
+                : cell.Right > start + .05 && cell.Left < end - .05 && (Math.Abs(cell.Bottom - coordinate) < .05 || Math.Abs(cell.Top - coordinate) < .05);
+
         internal bool TryGetDividerTravel(bool vertical, double coordinate, double? along,
-            out double start, out double end, out double lower, out double upper, out string error)
+            out double start, out double end, out double lower, out double upper, out string error, bool joinAtCrossings = true)
         {
             start = end = lower = upper = 0;
             error = null;
@@ -157,7 +210,21 @@ namespace BatchPdfPublisher.BuildingModel
             var seed=segments.FirstOrDefault(s=>!along.HasValue || along.Value>=s.Item1-.05 && along.Value<=s.Item2+.05);
             if(seed==null){error="此处没有可调整的内部中梃。";return false;}
             var spanStart=seed.Item1;var spanEnd=seed.Item2;var changed=true;
-            while(changed){changed=false;foreach(var s in segments)if(s.Item2>=spanStart-.05 && s.Item1<=spanEnd+.05){var a=Math.Min(spanStart,s.Item1);var b=Math.Max(spanEnd,s.Item2);if(a!=spanStart||b!=spanEnd){spanStart=a;spanEnd=b;changed=true;}}}
+            // Exact input stops at a crossing. Dragging still follows the continuous mullion.
+            while (changed)
+            {
+                changed = false;
+                foreach (var segment in segments)
+                {
+                    var connects = joinAtCrossings
+                        ? segment.Item2 >= spanStart - .05 && segment.Item1 <= spanEnd + .05
+                        : segment.Item2 > spanStart + .05 && segment.Item1 < spanEnd - .05;
+                    if (!connects || (segment.Item1 >= spanStart && segment.Item2 <= spanEnd)) continue;
+                    spanStart = Math.Min(spanStart, segment.Item1);
+                    spanEnd = Math.Max(spanEnd, segment.Item2);
+                    changed = true;
+                }
+            }
             var connected=Cells.Where(c=>vertical ? c.Top>spanStart+.05 && c.Bottom<spanEnd-.05 : c.Right>spanStart+.05 && c.Left<spanEnd-.05).ToArray();
             var before=connected.Where(c=>Math.Abs((vertical ? c.Right : c.Top)-coordinate)<.05).ToArray();
             var after=connected.Where(c=>Math.Abs((vertical ? c.Left : c.Bottom)-coordinate)<.05).ToArray();

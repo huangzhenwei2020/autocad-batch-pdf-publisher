@@ -1,4 +1,3 @@
-using Autodesk.AutoCAD.ApplicationServices;
 using BatchPdfPublisher.Models;
 using BatchPdfPublisher.Services;
 using System;
@@ -14,7 +13,6 @@ namespace BatchPdfPublisher.Views
     {
         private readonly IList<DoorWindowScheduleItem> _source;
         private readonly IList<DoorWindowScheduleItem> _scheduleItems;
-        private readonly Document _document;
         private readonly int _scale;
         private readonly FrameDefinition _initialFrame;
         private readonly List<FrameDefinition> _frames;
@@ -29,17 +27,22 @@ namespace BatchPdfPublisher.Views
         public DoorWindowElevationInsertionService.DoorWindowLayoutOptions Options { get; private set; }
         public IList<DoorWindowScheduleItem> OrderedItems => _preview.OrderedItems;
         public FrameDefinition SelectedLayoutFrame => SelectedFrame();
+        internal bool RangeRequested { get; private set; }
 
-        public DoorWindowLayoutPreviewForm(Document document, IList<DoorWindowScheduleItem> items, int drawingScale, FrameDefinition selectedFrame,
-            bool includeSchedule, bool includeNotes, bool useTianzhengTitle, IList<DoorWindowScheduleItem> scheduleItems = null)
+        public DoorWindowLayoutPreviewForm(IList<DoorWindowScheduleItem> items, int drawingScale, FrameDefinition selectedFrame,
+            bool includeSchedule, bool includeNotes, bool useTianzhengTitle, IList<DoorWindowScheduleItem> scheduleItems = null, string rangeStatus = null)
         {
-            _document = document;
             _scheduleItems = scheduleItems;
             _source = DoorWindowElevationInsertionService.ExpandFireRescueElevations(items).Select(item => item.CopyDivisionDraft()).ToList();
             _scale = Math.Max(1, drawingScale);
             _frames = new PublishPlanStore().LoadInsertionFrames().Where(x => !string.IsNullOrWhiteSpace(x.BlockName)).ToList();
             var saved = LoadSavedMargins();
-            _initialFrame = selectedFrame
+            _initialFrame = (selectedFrame == null ? null : _frames.FirstOrDefault(frame =>
+                    frame.IsCompanyFrame == selectedFrame.IsCompanyFrame
+                    && string.Equals(frame.CompanyName, selectedFrame.CompanyName, StringComparison.OrdinalIgnoreCase)
+                    && (!string.IsNullOrWhiteSpace(selectedFrame.RegistrationId)
+                        ? string.Equals(frame.RegistrationId, selectedFrame.RegistrationId, StringComparison.OrdinalIgnoreCase)
+                        : PublishPlanStore.SameFrameVariant(frame, selectedFrame))))
                 ?? _frames.FirstOrDefault(x => !string.IsNullOrWhiteSpace(saved.LayoutFrameRegistrationId) && string.Equals(x.RegistrationId, saved.LayoutFrameRegistrationId, StringComparison.OrdinalIgnoreCase))
                 ?? _frames.FirstOrDefault(x => !string.IsNullOrWhiteSpace(saved.LayoutFrameBlockName) && string.Equals(x.BlockName, saved.LayoutFrameBlockName, StringComparison.OrdinalIgnoreCase));
             Setup(this, "门窗立面排版", 1120, 680, 750, 480);
@@ -55,7 +58,7 @@ namespace BatchPdfPublisher.Views
             if (_frames.Count == 0) _frameChoice.Items.Add(new FrameChoice());
             _frameChoice.SelectedIndex = Math.Max(0, _frames.IndexOf(_initialFrame));
             Field(settings, "登记图框", _frameChoice);
-            settings.Children.Add(Button("登记排版范围", RegisterLayoutRange, "Select"));
+            settings.Children.Add(Button("登记／修改排版范围", RegisterLayoutRange, "Select"));
             Field(settings, "页间距 mm", _pageGap);
             Field(settings, "门窗间距 mm", _itemGap);
             Field(settings, "边界间距 mm", _boundaryGap);
@@ -86,7 +89,11 @@ namespace BatchPdfPublisher.Views
                 input.LostKeyboardFocus += (s, e) => RefreshLayout();
             _preview.OrderChanged += RefreshSummary;
             Closing += (s, e) => SaveMargins();
-            ContentRendered += (s, e) => { RefreshLayout(); ShowMissingRangeReminder(); };
+            ContentRendered += (s, e) =>
+            {
+                RefreshLayout();
+                if (!string.IsNullOrEmpty(rangeStatus)) _summary.Text = rangeStatus + " " + _summary.Text;
+            };
         }
 
         /// <summary>排版参数持久化路径：记录上次使用的边距/页间距，下次打开自动恢复。</summary>
@@ -188,29 +195,15 @@ namespace BatchPdfPublisher.Views
             };
         }
 
-        private async void RegisterLayoutRange()
+        private void RegisterLayoutRange()
         {
             var frame = SelectedFrame();
             if (frame == null) { MessageBox.Show(this, "请选择排版图框。", Title, MessageBoxButton.OK, MessageBoxImage.Information); return; }
-            if (!FrameLayoutRangeService.ConfirmCompanyRangeUpdate(frame)) return;
-            DetailLayoutOptions selected = null; Exception failure = null;
-            try
-            {
-                var current = new DetailLayoutOptions { ItemGap = Parse(_itemGap.Text, 5d), PageGap = Parse(_pageGap.Text, 30d) };
-                await CadCommandContext.ExecuteAsync(() =>
-                {
-                    using (_document.Editor.StartUserInteraction(this))
-                    {
-                        var anchor = DetailLayoutService.InsertFrameForRange(_document, frame, 1);
-                        if (anchor != null) selected = DetailLayoutService.PromptLayoutRange(_document, frame, 1, anchor, current);
-                        if (selected != null)
-                            FrameLayoutRangeService.SaveRange(frame, selected.LeftMargin, selected.RightMargin, selected.TopMargin, selected.BottomMargin);
-                    }
-                });
-            }
-            catch (Exception exception) { failure = exception; }
-            if (failure != null) { MessageBox.Show(this, failure.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-            if (selected != null) RefreshLayout();
+            if (!FrameLayoutRangeService.ConfirmCompanyRangeUpdate(frame, this)) return;
+            Options = ReadOptions();
+            RangeRequested = true;
+            // CAD must regain command input after the modal preview returns.
+            DialogResult = false;
         }
         private static double Parse(string text, double fallback) { double value; return double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value) && value >= 0 ? value : fallback; }
 
@@ -250,12 +243,6 @@ namespace BatchPdfPublisher.Views
 
         private FrameDefinition SelectedFrame()
         { var choice = _frameChoice.SelectedItem as FrameChoice; return choice == null ? null : choice.Frame; }
-
-        private void ShowMissingRangeReminder()
-        {
-            var frame = SelectedFrame(); if (frame == null || FrameLayoutRangeService.HasValidRange(frame)) return;
-            MessageBox.Show(this, "当前图框尚未登记排版范围。\r\n\r\n请点击“登记排版范围”，程序将插入一个 1:1 图框供您框选，并把范围写入图框登记。", Title, MessageBoxButton.OK, MessageBoxImage.Information);
-        }
 
         /// <summary>自动选择最小图框：比较页数与纸张面积，选出最省纸方案并切换到该图框。</summary>
         private void ApplyAutoFrame()

@@ -62,7 +62,8 @@ namespace BatchPdfPublisher.Services
             if (value.StartsWith("RFM")) return "人防门";
             if (value.StartsWith("FM") || value.StartsWith("FHM")) return FireType(value, fallback, "防火门");
             if (value.StartsWith("FC") || value.StartsWith("FHC")) return FireType(value, fallback, "防火窗");
-            if ((fallback ?? "").Contains("防火门")) return FireType("", fallback, "防火门");
+            if ((fallback ?? "").Contains("防火门"))
+                return value.StartsWith("C", StringComparison.Ordinal) ? "普通窗" : FireType("", fallback, "防火门");
             if ((fallback ?? "").Contains("防火窗")) return FireType("", fallback, "防火窗");
             if (value.StartsWith("TLM")) return "推拉门";
             if (value.StartsWith("BM")) return "百叶门";
@@ -88,8 +89,12 @@ namespace BatchPdfPublisher.Services
                 return FireType("", (savedType ?? "").Contains("防火门") ? savedType : sourceType, "防火门");
             if (sourceType.Contains("防火窗"))
                 return FireType("", (savedType ?? "").Contains("防火窗") ? savedType : sourceType, "防火窗");
-            return string.IsNullOrWhiteSpace(savedType) ? item.ElevationType : savedType;
+            return CorrectWindowClass(item.Code, string.IsNullOrWhiteSpace(savedType) ? item.ElevationType : savedType);
         }
+
+        internal static string CorrectWindowClass(string code, string type) =>
+            (type ?? "").Contains("防火门") && CadOpeningDefaults.NormalizeCode(code).StartsWith("C", StringComparison.Ordinal)
+                ? "普通窗" : type;
 
         public static void ApplyConstructionDefaults(DoorWindowScheduleItem item)
         {

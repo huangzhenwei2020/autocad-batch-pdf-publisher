@@ -254,6 +254,16 @@ namespace BatchPdfPublisher.Services
                         if (string.IsNullOrWhiteSpace(shared.AttributeTagSignature)) shared.AttributeTagSignature = previous?.AttributeTagSignature;
                         shared.IsCompanyFrame = true;
                         shared.CompanyName = library.Name;
+                        if (!shared.HasLayoutRange && previous?.HasLayoutRange == true
+                            && string.Equals(shared.PaperDisplay, previous.PaperDisplay, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(shared.PaperOrientation, previous.PaperOrientation, StringComparison.OrdinalIgnoreCase))
+                        {
+                            shared.HasLayoutRange = true;
+                            shared.LayoutLeftMargin = previous.LayoutLeftMargin;
+                            shared.LayoutRightMargin = previous.LayoutRightMargin;
+                            shared.LayoutTopMargin = previous.LayoutTopMargin;
+                            shared.LayoutBottomMargin = previous.LayoutBottomMargin;
+                        }
                         shared.TemplateSourceDrawingPath = null;
                         shared.DefaultBuilding = null;
                         shared.DefaultSheetName = null;

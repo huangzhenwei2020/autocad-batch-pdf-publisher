@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BatchPdfPublisher.BuildingModel;
@@ -34,9 +36,9 @@ namespace BatchPdfPublisher.Views
         private readonly ComboBox _material = Combo(new[] { "玻璃", "实板", "百叶", "无" });
         private readonly CheckBox _door = new CheckBox { Content = "此格为门扇" };
         private readonly CheckBox _deleted = new CheckBox { Content = "删除此格" };
-        private readonly TextBox _count = new TextBox { Text = "2", Width = 40 };
-        private readonly TextBox _snap = new TextBox { MinHeight = 30 };
-        private readonly TextBox _width = new TextBox { MinHeight = 30 }, _height = new TextBox { MinHeight = 30 };
+        private readonly TextBox _count = new TextBox { Text = "2", TextAlignment = TextAlignment.Center, MinHeight = 30, Margin = new Thickness(4, 0, 4, 0), Padding = new Thickness(2, 0, 2, 0) };
+        private readonly TextBox _snap = NumberField();
+        private readonly TextBox _width = NumberField(), _height = NumberField();
         private readonly TextBlock _status = Text("", 12, true), _selection = Text("未选择面板", 14);
         private Snapshot _accepted;
         private int _faceIndex;
@@ -47,17 +49,22 @@ namespace BatchPdfPublisher.Views
 
         internal static bool Edit(DoorWindowScheduleItem item, Window owner = null)
         {
-            var editor = new DoorWindowDivisionWindow(item);
-            return BppDialog.Show(editor._window, owner) == true;
+            var handle = owner?.IsVisible == true ? new WindowInteropHelper(owner).Handle :
+                Autodesk.AutoCAD.ApplicationServices.Application.MainWindow.Handle;
+            var editor = new DoorWindowDivisionWindow(item, WorkArea(handle));
+            return BppDialog.Show(editor._window, owner, constrainToPrimaryWorkArea: false) == true;
         }
 
-        internal DoorWindowDivisionWindow(DoorWindowScheduleItem item)
+        internal DoorWindowDivisionWindow(DoorWindowScheduleItem item) : this(item, SystemParameters.WorkArea.Size) { }
+
+        private DoorWindowDivisionWindow(DoorWindowScheduleItem item, Size workArea)
         {
             _source = item ?? throw new ArgumentNullException(nameof(item));
             _draft = item.CopyDivisionDraft();
             _window = BppDialog.Create("门窗分格 · " + item.Code, 1310, 790);
-            _window.MinWidth = Math.Min(875, SystemParameters.WorkArea.Width);
-            _window.MinHeight = Math.Min(530, SystemParameters.WorkArea.Height);
+            _window.UseLayoutRounding = true;
+            _window.SnapsToDevicePixels = true;
+            RestoreWindowSize(workArea);
             _window.Content = Build();
             _canvas.Geometry = BuildFaceDrawing;
             _canvas.LayoutChanged += Complete;
@@ -76,6 +83,7 @@ namespace BatchPdfPublisher.Views
             _window.PreviewKeyDown += OnKeyDown;
             _previewTimer.Tick += (s, e) => { _previewTimer.Stop(); ShowSolidPreview(); };
             _window.ContentRendered += (s, e) => { _canvas.Focus(); ShowSolidPreview(); _solid.Fit(); };
+            _window.Closing += (s, e) => SaveWindowSize();
             _window.Closed += (s, e) => _previewTimer.Stop();
         }
 
@@ -95,35 +103,44 @@ namespace BatchPdfPublisher.Views
             var headerBand = Band(header);
             DockPanel.SetDock(headerBand, Dock.Top);
             root.Children.Add(headerBand);
-            var footer = new DockPanel { Margin = new Thickness(14, 8, 8, 3) };
+            var footer = new DockPanel { Margin = new Thickness(14, 7, 12, 7) };
             var actions = new StackPanel { Orientation = Orientation.Horizontal };
-            actions.Children.Add(Button("取消", _window.Close));
-            actions.Children.Add(Button("应用分格", Apply, "Save", true));
+            var cancel = Button("取消", _window.Close);
+            cancel.Margin = new Thickness(0, 0, 8, 0);
+            var apply = Button("应用分格", Apply, "Save", true);
+            apply.Margin = new Thickness(0);
+            actions.Children.Add(cancel);
+            actions.Children.Add(apply);
             DockPanel.SetDock(actions, Dock.Right);
             footer.Children.Add(actions);
-            _status.Margin = new Thickness(0, 0, 8, 4);
+            _status.Margin = new Thickness(0, 0, 12, 0);
             footer.Children.Add(_status);
             var footerBand = Band(footer, true);
             DockPanel.SetDock(footerBand, Dock.Bottom);
             root.Children.Add(footerBand);
 
             var work = new Grid { Margin = new Thickness(10, 8, 10, 8) };
-            foreach (var column in new[] { new GridLength(154), new GridLength(1, GridUnitType.Star), new GridLength(250) })
+            foreach (var column in new[] { new GridLength(158), new GridLength(1, GridUnitType.Star), new GridLength(246) })
                 work.ColumnDefinitions.Add(new ColumnDefinition { Width = column });
-            var tools = new StackPanel { Margin = new Thickness(8) };
-            AddGroup("等分");
-            var countRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-            var steps = new StackPanel();
-            foreach (var direction in new[] { 1, -1 })
+            var tools = new StackPanel { Margin = new Thickness(9, 6, 9, 8) };
+            AddGroup("等分数");
+            var countRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            foreach (var width in new[] { new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(30) })
+                countRow.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+            foreach (var direction in new[] { -1, 1 })
             {
-                var spin = new RepeatButton { Content = direction > 0 ? "▴" : "▾", Width = 20, Height = 16,
-                    Padding = new Thickness(0), Focusable = false, ToolTip = direction > 0 ? "增加等分数量" : "减少等分数量" };
+                var spin = new RepeatButton { Content = direction > 0 ? "+" : "−", Height = 30,
+                    ToolTip = direction > 0 ? "增加等分数量" : "减少等分数量" };
+                spin.SetResourceReference(FrameworkElement.StyleProperty, "BppDivisionStepButton");
+                System.Windows.Automation.AutomationProperties.SetName(spin, (string)spin.ToolTip);
                 spin.Click += (s, e) => _count.Text = Math.Max(2, Math.Min(20, (int.TryParse(_count.Text, out var current) ? current : 2) + direction)).ToString(CultureInfo.InvariantCulture);
-                steps.Children.Add(spin);
+                Grid.SetColumn(spin, direction > 0 ? 2 : 0);
+                countRow.Children.Add(spin);
             }
-            DockPanel.SetDock(steps, Dock.Right); countRow.Children.Add(steps);
-            DockPanel.SetDock(_count, Dock.Right); countRow.Children.Add(_count);
-            countRow.Children.Add(Text("等分数", 12)); tools.Children.Add(countRow);
+            System.Windows.Automation.AutomationProperties.SetName(_count, "等分数");
+            Grid.SetColumn(_count, 1);
+            countRow.Children.Add(_count);
+            tools.Children.Add(countRow);
             AddTool("竖向等分", Key.X, () => Split(true), "Frame");
             AddTool("横向等分", Key.S, () => Split(false), "Frame");
             AddGroup("整理分格");
@@ -139,7 +156,7 @@ namespace BatchPdfPublisher.Views
             AddButton("撤销", () => History(false), "Up", "Ctrl+Z");
             AddButton("重做", () => History(true), "Down", "Ctrl+Y");
             AddButton("恢复单格", ResetFace, "Refresh");
-            work.Children.Add(Card(Panel("分格工具", Scroll(tools))));
+            work.Children.Add(DivisionPanel("分格工具", Scroll(tools)));
             void AddGroup(string label)
             {
                 var heading = Text(label, 12, true);
@@ -154,30 +171,32 @@ namespace BatchPdfPublisher.Views
             void AddButton(string label, Action action, string icon, string shortcut = null)
             {
                 var button = Button(label, action, icon);
-                button.Margin = new Thickness(0, 0, 0, 4);
-                button.Padding = new Thickness(6, 4, 6, 4);
+                button.Margin = new Thickness(0);
+                button.Padding = new Thickness(7, 4, shortcut == null ? 7 : shortcut.Length == 1 ? 17 : 42, 4);
                 button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+                row.Children.Add(button);
                 if (shortcut != null)
                 {
-                    var content = new DockPanel { Width = 97 };
                     var key = Text(shortcut, 11, true);
-                    DockPanel.SetDock(key, Dock.Right);
-                    content.Children.Add(key);
-                    content.Children.Add(Text(label, 12));
-                    button.Content = content;
+                    key.HorizontalAlignment = HorizontalAlignment.Right;
+                    key.Margin = new Thickness(0, 0, 7, 0);
+                    key.IsHitTestVisible = false;
+                    row.Children.Add(key);
                     button.ToolTip = label + "（" + shortcut + "）";
-                    System.Windows.Automation.AutomationProperties.SetName(button, label);
                 }
-                tools.Children.Add(button);
+                tools.Children.Add(row);
             }
 
             var views = new Grid { Margin = new Thickness(8, 0, 8, 0) };
-            views.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.8, GridUnitType.Star), MinWidth = 245 });
-            var dividerColumn = new ColumnDefinition { Width = new GridLength(6) };
-            var solidColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 150 };
+            views.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.8, GridUnitType.Star), MinWidth = 220 });
+            var dividerColumn = new ColumnDefinition { Width = new GridLength(8) };
+            var solidColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 132 };
             views.ColumnDefinitions.Add(dividerColumn);
             views.ColumnDefinitions.Add(solidColumn);
-            _face.MinWidth = 88; _face.Margin = new Thickness(0);
+            _face.MinWidth = 88;
+            _face.Height = 30;
+            _face.Margin = new Thickness(0);
             _face.SelectionChanged += (s, e) =>
             {
                 if (_updating) return;
@@ -190,22 +209,17 @@ namespace BatchPdfPublisher.Views
             };
             var drawingTools = new StackPanel { Orientation = Orientation.Horizontal };
             drawingTools.Children.Add(_face);
-            var fit = Button("适合视图", _canvas.Fit, "Frame");
+            var fit = FitButton(_canvas.Fit, "二维适合视图");
             fit.Margin = new Thickness(6, 0, 0, 0);
-            fit.Padding = new Thickness(6, 4, 6, 4);
             drawingTools.Children.Add(fit);
-            var drawing = Card(Panel("二维分格", _canvas, drawingTools));
+            var drawing = DivisionPanel("二维分格", _canvas, drawingTools);
             drawing.ToolTip = "两点框选 · Shift 加选/减选 · 拖中梃调整 · 滚轮缩放 · 右键平移";
             views.Children.Add(drawing);
             var splitter = new GridSplitter { HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent,
                 ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.PreviousAndNext };
             Grid.SetColumn(splitter, 1); views.Children.Add(splitter);
-            var fitSolid = Button(null, _solid.Fit, "Frame");
-            fitSolid.Margin = new Thickness(0);
-            fitSolid.Padding = new Thickness(7, 4, 2, 4);
-            fitSolid.ToolTip = "三维适合视图";
-            System.Windows.Automation.AutomationProperties.SetName(fitSolid, "三维适合视图");
-            var solid = Card(Panel("三维预览", _solid, fitSolid));
+            var fitSolid = FitButton(_solid.Fit, "三维适合视图");
+            var solid = DivisionPanel("三维预览", _solid, fitSolid);
             solid.ToolTip = "左键旋转 · 右键平移 · 滚轮缩放";
             Grid.SetColumn(solid, 2); views.Children.Add(solid);
             var previewWidth = solidColumn.Width;
@@ -214,8 +228,8 @@ namespace BatchPdfPublisher.Views
                 var show = previewToggle.IsChecked == true;
                 if (!show) previewWidth = solidColumn.Width;
                 solid.Visibility = splitter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                dividerColumn.Width = new GridLength(show ? 6 : 0);
-                solidColumn.MinWidth = show ? 150 : 0;
+                dividerColumn.Width = new GridLength(show ? 8 : 0);
+                solidColumn.MinWidth = show ? 132 : 0;
                 solidColumn.Width = show ? previewWidth : new GridLength(0);
                 if (show) QueueSolidPreview();
             };
@@ -223,7 +237,6 @@ namespace BatchPdfPublisher.Views
 
             var tabs = Tabs();
             var division = AddTab(tabs, "分格");
-            division.Children.Add(_selection);
             Field(division, "面板材料", _material);
             Field(division, "开启方式  K", _opening);
             _door.Style = _deleted.Style = CheckStyle;
@@ -233,12 +246,13 @@ namespace BatchPdfPublisher.Views
             dimensions.ColumnDefinitions.Add(new ColumnDefinition());
             var widthFields = new StackPanel { Margin = new Thickness(0, 0, 4, 0) };
             Field(widthFields, "格宽 mm", _width);
+            _width.ToolTip = "从左到右输入格宽。按 Enter 或离开输入框生效，调整右侧中梃。";
             dimensions.Children.Add(widthFields);
             var heightFields = new StackPanel { Margin = new Thickness(4, 0, 0, 0) };
             Field(heightFields, "格高 mm", _height);
+            _height.ToolTip = "从上到下输入格高。按 Enter 或离开输入框生效，调整下侧中梃。";
             Grid.SetColumn(heightFields, 1);
             dimensions.Children.Add(heightFields);
-            division.Children.Add(dimensions);
             WireNumber(_width, 1, 1000000, value => ResizeCell(value, null), () => SelectedCell == null ? 0 : SelectedCell.Right - SelectedCell.Left);
             WireNumber(_height, 1, 1000000, value => ResizeCell(null, value), () => SelectedCell == null ? 0 : SelectedCell.Top - SelectedCell.Bottom);
             _material.SelectionChanged += (s, e) => EditPanels(c => c.Material = (string)_material.SelectedItem, _material.SelectedItem != null);
@@ -246,9 +260,9 @@ namespace BatchPdfPublisher.Views
             _door.Click += (s, e) => EditPanels(c => { if (!c.IsDeleted) c.IsDoor = _door.IsChecked == true; });
             _deleted.Click += (s, e) => ToggleDeleted();
             var construction = AddTab(tabs, "构造");
-            AddProfile(construction, "外框", "正面宽 mm", () => _draft.HasOuterFrame, value => _draft.HasOuterFrame = value,
+            AddProfile(construction, "外框", "外框型材宽 mm", () => _draft.HasOuterFrame, value => _draft.HasOuterFrame = value,
                 () => _draft.OuterFrameWidth, value => _draft.OuterFrameWidth = value);
-            AddProfile(construction, "分隔框", "正面宽 mm", () => _draft.HasMullion, value => _draft.HasMullion = value,
+            AddProfile(construction, "分隔框", "中梃型材宽 mm", () => _draft.HasMullion, value => _draft.HasMullion = value,
                 () => _draft.MullionWidth, value => _draft.MullionWidth = value);
             AddNumber(construction, "门边框宽 mm（0 为无）", 0, 500, () => _draft.DoorFrameWidth, value => _draft.DoorFrameWidth = value);
             AddChoice(construction, "门框形式  N", new[] { "N型", "口型" }, () => _draft.DoorFrameType, value => _draft.DoorFrameType = value);
@@ -262,12 +276,42 @@ namespace BatchPdfPublisher.Views
                 AddChoice(bay, "右转折", new[] { "墙", "窗" }, () => _draft.BayRightSide, value => _draft.BayRightSide = value);
                 AddNumber(bay, "右转折进深 mm", 1, 5000, () => BayDepth(2), value => ChangeDepth(2, value));
             }
-            var inspector = Card(Panel("属性", tabs)); Grid.SetColumn(inspector, 2); work.Children.Add(inspector);
+            var sizeFields = new StackPanel { Margin = new Thickness(12, 9, 12, 8) };
+            sizeFields.Children.Add(_selection);
+            sizeFields.Children.Add(dimensions);
+            var sizeSection = new Border { Child = sizeFields, BorderBrush = Outline, BorderThickness = new Thickness(0, 0, 0, 1) };
+            var properties = new DockPanel();
+            DockPanel.SetDock(sizeSection, Dock.Top);
+            properties.Children.Add(sizeSection);
+            properties.Children.Add(tabs);
+            var inspector = DivisionPanel("属性", properties);
+            Grid.SetColumn(inspector, 2);
+            work.Children.Add(inspector);
             root.Children.Add(work);
             var canvas = new Border { Child = root };
             canvas.SetResourceReference(Border.BackgroundProperty, "BppCanvas");
             return canvas;
         }
+
+        private static Border DivisionPanel(string title, UIElement content, UIElement actions = null) => new Border
+        {
+            Child = Panel(title, content, actions, headerHeight: 48), Background = Surface, BorderBrush = Outline,
+            BorderThickness = new Thickness(1), ClipToBounds = true
+        };
+
+        private static Button FitButton(Action fit, string label)
+        {
+            var button = Button(null, fit, "Frame");
+            button.Width = 32;
+            button.Height = 30;
+            button.Margin = new Thickness(0);
+            button.Padding = new Thickness(7, 3, 0, 3);
+            button.ToolTip = label;
+            System.Windows.Automation.AutomationProperties.SetName(button, label);
+            return button;
+        }
+
+        private static TextBox NumberField() => new TextBox { MinHeight = 30, Margin = new Thickness(0) };
 
         private static StackPanel AddTab(TabControl tabs, string name)
         {
@@ -289,7 +333,7 @@ namespace BatchPdfPublisher.Views
 
         private TextBox AddNumber(Panel panel, string label, double min, double max, Func<double> read, Action<double> write)
         {
-            var box = new TextBox { MinHeight = 30 };
+            var box = NumberField();
             Field(panel, label, box);
             _refreshFields.Add(() => box.Text = Number(read()));
             WireNumber(box, min, max, value =>
@@ -508,7 +552,7 @@ namespace BatchPdfPublisher.Views
             _updating = true;
             var selected = _canvas.Selected.Where(i => i < State.Cells.Count).Select(i => State.Cells[i]).ToArray();
             var first = selected.FirstOrDefault();
-            _selection.Text = selected.Length == 0 ? "未选择面板" : $"已选择 {selected.Length} 个面板";
+            _selection.Text = selected.Length == 1 ? "当前分格尺寸" : "选中一格即可修改尺寸";
             _opening.IsEnabled = _material.IsEnabled = _door.IsEnabled = _deleted.IsEnabled = first != null;
             _opening.SelectedItem = first != null && selected.All(c => c.Opening == first.Opening) ? first.Opening : null;
             _material.SelectedItem = first != null && selected.All(c => c.Material == first.Material) ? first.Material : null;
@@ -646,6 +690,64 @@ namespace BatchPdfPublisher.Views
         private static IEnumerable<DoorWindowLayoutCell> Ordered(OpeningLayoutEditing state) => state.Cells.OrderByDescending(c => c.Top).ThenBy(c => c.Left);
         private static string Serialize(OpeningLayoutEditing state) => DoorWindowElevationGeometryBuilder.SerializeCellLayout(Ordered(state));
         private static string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+        private static string WindowSizePath => UserDataPaths.SettingsFile("门窗分格窗口.ini");
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr handle);
+
+        private static Size WorkArea(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return SystemParameters.WorkArea.Size;
+            uint dpi;
+            try { dpi = GetDpiForWindow(handle); }
+            catch (EntryPointNotFoundException) { return SystemParameters.WorkArea.Size; }
+            if (dpi == 0) return SystemParameters.WorkArea.Size;
+            var area = System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
+            return new Size(area.Width * 96.0 / dpi, area.Height * 96.0 / dpi);
+        }
+
+        private void RestoreWindowSize(Size area)
+        {
+            _window.MinWidth = Math.Min(875, area.Width);
+            _window.MinHeight = Math.Min(530, area.Height);
+            var width = _window.Width;
+            var height = _window.Height;
+            var maximized = false;
+            try
+            {
+                var settings = BppSettings.Read(WindowSizePath);
+                width = ReadSize(settings, "Width", width);
+                height = ReadSize(settings, "Height", height);
+                bool.TryParse(BppSettings.Value(settings, "Maximized", ""), out maximized);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            _window.Width = Math.Max(_window.MinWidth, Math.Min(width, area.Width));
+            _window.Height = Math.Max(_window.MinHeight, Math.Min(height, area.Height));
+            if (maximized) _window.WindowState = WindowState.Maximized;
+        }
+
+        private static double ReadSize(IDictionary<string, string> settings, string key, double fallback) =>
+            double.TryParse(BppSettings.Value(settings, key, ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            && value > 0 && !double.IsInfinity(value) ? value : fallback;
+
+        private void SaveWindowSize()
+        {
+            var bounds = _window.RestoreBounds;
+            if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0) return;
+            try
+            {
+                BppSettings.Save(WindowSizePath, new Dictionary<string, string>
+                {
+                    ["Width"] = Number(bounds.Width),
+                    ["Height"] = Number(bounds.Height),
+                    ["Maximized"] = (_window.WindowState == WindowState.Maximized).ToString()
+                });
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         private static string StepPath => UserDataPaths.SettingsFile("门窗分格编辑.ini", "door-window-editor.ini");
         private static double ReadStep()
         {

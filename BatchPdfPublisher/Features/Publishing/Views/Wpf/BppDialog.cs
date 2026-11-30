@@ -68,11 +68,14 @@ namespace BatchPdfPublisher.Views
             return window;
         }
 
-        internal static bool? Show(Window window, Window owner)
+        internal static bool? Show(Window window, Window owner, bool constrainToPrimaryWorkArea = true)
         {
             ConfigureWindow(window);
-            window.Width = Math.Min(window.Width, SystemParameters.WorkArea.Width);
-            window.Height = Math.Min(window.Height, SystemParameters.WorkArea.Height);
+            if (constrainToPrimaryWorkArea)
+            {
+                window.Width = Math.Min(window.Width, SystemParameters.WorkArea.Width);
+                window.Height = Math.Min(window.Height, SystemParameters.WorkArea.Height);
+            }
             if (owner != null && owner.IsVisible)
             {
                 window.Owner = owner;

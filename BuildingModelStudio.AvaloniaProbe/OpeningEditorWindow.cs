@@ -199,7 +199,7 @@ internal sealed partial class OpeningEditorWindow : Window
         var size=new Button {Content="应用格宽 / 格高"};size.Click+=(_,_)=>{
             if(ApplyLiveCellSize(true))QueuePreview();
         };panel.Children.Add(size);
-        panel.Children.Add(new TextBlock {Text="格宽移动右侧内部中梃，格高移动下侧内部中梃。实际尺寸优先；其余邻格随动，外边框固定。",TextWrapping=TextWrapping.Wrap,Foreground=new SolidColorBrush(Color.Parse("#A6BACB"))});
+        panel.Children.Add(new TextBlock {Text="格宽从左到右设置，格高从上到下设置。输入尺寸时优先保留前面的分格。",TextWrapping=TextWrapping.Wrap,Foreground=new SolidColorBrush(Color.Parse("#A6BACB"))});
         Tab("构造");Label("框料尺寸");Profile(_outer,"outer",type.OuterFrameWidth,"frameDepth",type.FrameDepth??100);
         Profile(_mullion,"mullion",type.MullionWidth,"mullionDepth",type.MullionDepth??100);
         Profile(_sash,"sashWidth",type.SashWidth??type.DoorFrameWidth,"sashDepth",type.SashDepth??50);

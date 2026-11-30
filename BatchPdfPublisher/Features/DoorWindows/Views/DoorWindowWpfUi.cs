@@ -119,13 +119,13 @@ namespace BatchPdfPublisher.Views
             return style;
         }
 
-        internal static DockPanel Panel(string title, UIElement content, UIElement right = null)
+        internal static DockPanel Panel(string title, UIElement content, UIElement right = null, double headerHeight = double.NaN)
         {
             var panel = new DockPanel();
             var header = new DockPanel { Margin = new Thickness(12, 7, 10, 7), MinHeight = 30 };
             if (right != null) { DockPanel.SetDock(right, Dock.Right); header.Children.Add(right); }
             var label = Text(title, 14); label.FontWeight = FontWeights.SemiBold; header.Children.Add(label);
-            var divider = new Border { Child = header, BorderBrush = Outline, BorderThickness = new Thickness(0, 0, 0, 1) };
+            var divider = new Border { Child = header, BorderBrush = Outline, BorderThickness = new Thickness(0, 0, 0, 1), Height = headerHeight };
             DockPanel.SetDock(divider, Dock.Top); panel.Children.Add(divider); panel.Children.Add(content);
             return panel;
         }

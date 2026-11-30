@@ -55,7 +55,7 @@
                         <ComboBox x:Name="InsertScale" IsEditable="True" />
                         <WrapPanel>
                             <Button Content="插入登记图框" Click="Insert_Click" Style="{StaticResource BppPrimary}" />
-                            <Button Content="写入排版范围" Click="Range_Click" />
+                            <Button Content="登记／修改排版范围" Click="Range_Click" />
                         </WrapPanel>
                     </StackPanel>
                     <ComboBox x:Name="FrameSource" DockPanel.Dock="Top" SelectionChanged="FrameSource_Changed" ToolTip="按公司或本项目筛选可插入的图框。" />

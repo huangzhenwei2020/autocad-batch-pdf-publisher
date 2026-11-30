@@ -34,6 +34,18 @@ internal static class CadOpeningScheduleRulesTests
             && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FHM甲1", null) == "甲级防火门"
             && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FM0922", "普通门") == "防火门（等级待确认）",
             "Recognize fire door numbers without inferring an absent fire rating.");
+        Check(BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode(" Ｃ２１２１ ", "乙级防火门") == "普通窗"
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.ResolveSavedType(
+                new BatchPdfPublisher.Models.DoorWindowScheduleItem { Code = "C2121", ElevationType = "普通窗" }, "乙级防火门") == "普通窗"
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FC乙1", "普通窗") == "乙级防火窗",
+            "C-series windows must not inherit fire-door categories or preferences.");
+        var size = new OpeningLayoutEditing(1000, 1200, new[] {
+            new BatchPdfPublisher.Models.DoorWindowLayoutCell { Right = 500, Top = 1200 },
+            new BatchPdfPublisher.Models.DoorWindowLayoutCell { Left = 500, Right = 1000, Top = 1200 } });
+        Check(!size.SetCellSize(0, 980, 1200, out _) && size.Cells[0].Right == 500
+            && size.SetCellSize(0, 550, 1200, out _) && size.Cells[0].Right == 550 && size.Cells[1].Left == 550,
+            "Numeric dimension entry must apply the exact value or leave the layout intact.");
+        VerifyCellDimensionPriority();
 
         var folder=Path.GetFullPath(".artifacts/cad-floor-workflow-20261001/table-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
         var path=Path.Combine(folder,"model.json");
@@ -87,5 +99,38 @@ internal static class CadOpeningScheduleRulesTests
         Check(grid.Columns.All(c=>!new[] { "SourceHandle","Handle","CodeSource" }.Contains((c as DataGridBoundColumn)?.Binding is System.Windows.Data.Binding b ? b.Path.Path : "")),"Internal object identifiers must be hidden.");
         window.Close();
         Console.WriteLine("PASS: shared compact codes, stable size suffixes, collision protection, transactional door/window table edits.");
+    }
+
+    private static void VerifyCellDimensionPriority()
+    {
+        OpeningLayoutEditing Grid() => new OpeningLayoutEditing(1200, 900,
+            from row in Enumerable.Range(0, 3)
+            from column in Enumerable.Range(0, 3)
+            select new BatchPdfPublisher.Models.DoorWindowLayoutCell
+            { Left = column * 400, Right = (column + 1) * 400, Bottom = (2 - row) * 300, Top = (3 - row) * 300 });
+        var widths = Grid();
+        Check(widths.SetCellSize(0, 350, 300, out _) && widths.SetCellSize(1, 420, 300, out _)
+            && widths.Cells[0].Right == 350 && widths.Cells[1].Right == 770 && widths.Cells[2].Left == 770
+            && widths.Cells[3].Right == 400 && widths.Cells[4].Right == 800,
+            "Widths must follow left to right and stop at row crossings.");
+        var crossing = Grid();
+        Check(crossing.SetCellSize(4, 450, 300, out _) && crossing.Cells[4].Right == 850
+            && crossing.Cells[1].Right == 800 && crossing.Cells[7].Right == 800
+            && crossing.Undo() && crossing.Cells[4].Right == 800 && crossing.Undo(redo: true) && crossing.Cells[4].Right == 850,
+            "Adjusting a lower row must preserve the upper row and be undoable.");
+        var heights = Grid();
+        Check(heights.SetCellSize(0, 400, 250, out _) && heights.SetCellSize(3, 400, 375, out _)
+            && heights.Cells[0].Bottom == 650 && heights.Cells[3].Bottom == 275 && heights.Cells[6].Top == 275
+            && heights.Cells[1].Bottom == 600 && heights.Cells[4].Bottom == 300,
+            "Heights must follow top to bottom and stop at column crossings.");
+        Check(!heights.SetCellSize(6, 400, 250, out _) && heights.Cells[3].Bottom == 275,
+            "The last row must take the remaining height without moving its upper edge.");
+        var spanning = new OpeningLayoutEditing(800, 900, new[] {
+            new BatchPdfPublisher.Models.DoorWindowLayoutCell { Right = 400, Bottom = 400, Top = 900 },
+            new BatchPdfPublisher.Models.DoorWindowLayoutCell { Right = 400, Top = 400 },
+            new BatchPdfPublisher.Models.DoorWindowLayoutCell { Left = 400, Right = 800, Top = 900 } });
+        Check(!spanning.SetCellSize(1, 430, 400, out _) && spanning.Cells[0].Right == 400
+            && spanning.SetCellSize(0, 430, 500, out _) && spanning.Cells[1].Right == 430 && spanning.Cells[2].Left == 430,
+            "A spanning panel may adjust from the first row only.");
     }
 }
