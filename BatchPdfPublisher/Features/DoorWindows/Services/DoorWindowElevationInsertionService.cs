@@ -97,7 +97,8 @@ namespace BatchPdfPublisher.Services
                 Status = x.Status, SourceRow = x.SourceRow, LockedPage = x.LockedPage
             };
             foreach (var quantity in x.FloorQuantities)
-                clone.FloorQuantities.Add(new DoorWindowFloorQuantity { FloorName = quantity.FloorName, PerFloorQuantity = quantity.PerFloorQuantity, FloorCount = quantity.FloorCount });
+                clone.FloorQuantities.Add(new DoorWindowFloorQuantity { FloorName = quantity.FloorName, PerFloorQuantity = quantity.PerFloorQuantity,
+                    FloorCount = quantity.FloorCount, CadRegistrationStoreyId = quantity.CadRegistrationStoreyId });
             return clone;
         }
 
@@ -117,6 +118,7 @@ namespace BatchPdfPublisher.Services
             public double TitleBlockWidth = 0d;
             /// <summary>是否插入独立门窗表；不占用图框排版范围。</summary>
             public bool IncludeSchedule = false;
+            internal IList<DoorWindowScheduleItem> ScheduleItems;
             /// <summary>是否插入独立门窗设计说明；不占用图框排版范围。</summary>
             public bool IncludeScheduleNotes = false;
             /// <summary>图名是否使用天正图名标注样式（图名+下划线+比例）；false 时用普通两行文字。</summary>
@@ -176,7 +178,7 @@ namespace BatchPdfPublisher.Services
             // Preserve the preview's user-defined order. The caller supplies the
             // initial type order; re-sorting here would silently undo dragging.
             var items = ExpandFireRescueElevations(source);
-            var scheduleItems = items.Where(x => !x.IsFireRescueVariant).ToList();
+            var scheduleItems = opts.ScheduleItems ?? items.Where(x => !x.IsFireRescueVariant).ToList();
             // 门窗表和设计说明仍是独立 CAD 对象，但作为附件排在全部门窗之后并占用图框内容区。
             plan.ScheduleHeight = opts.IncludeSchedule ? (scheduleItems.Count + 2d) * 5.5d * scale : 0d;
             var notesWidth = Math.Min(180d * scale, contentRight - contentLeft);
@@ -433,7 +435,7 @@ namespace BatchPdfPublisher.Services
                     var quantity = item.FloorQuantities.FirstOrDefault(x => string.Equals(x.FloorName, floorName, StringComparison.CurrentCultureIgnoreCase));
                     table.Cells[row, column++].TextString = quantity == null || quantity.PerFloorQuantity <= 0 ? "—" : quantity.DisplayText;
                 }
-                table.Cells[row, column++].TextString = (floorMode ? Math.Max(0, item.Quantity) : Math.Max(1, item.Quantity)).ToString(CultureInfo.InvariantCulture);
+                table.Cells[row, column++].TextString = Math.Max(0, item.Quantity).ToString(CultureInfo.InvariantCulture);
                 table.Cells[row, column++].TextString = string.IsNullOrWhiteSpace(item.AtlasName) ? DoorWindowElevationSuggestionService.InferAtlas(item.Code, item.ElevationType, item.SourceNote) : DoorWindowElevationSuggestionService.NormalizeAtlasName(item.AtlasName);
                 table.Cells[row, column].TextString = item.Remarks ?? item.SourceNote ?? string.Empty;
             }
@@ -735,7 +737,7 @@ namespace BatchPdfPublisher.Services
             {
                 var pageOrigin = new Point3d(frameOrigin.X + scheduleSlot.Page * (pageWidth + pageGap), frameOrigin.Y, frameOrigin.Z);
                 var position = new Point3d(pageOrigin.X + scheduleSlot.X, pageOrigin.Y + scheduleSlot.Top, frameOrigin.Z);
-                var table = BuildScheduleTable(database, items, scale, position);
+                var table = BuildScheduleTable(database, options.ScheduleItems ?? items, scale, position);
                 space.AppendEntity(table); transaction.AddNewlyCreatedDBObject(table, true); table.GenerateLayout();
             }
             var notesSlot = plan.Attachments.FirstOrDefault(x => string.Equals(x.Kind, "Notes", StringComparison.Ordinal));

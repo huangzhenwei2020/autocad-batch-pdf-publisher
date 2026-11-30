@@ -877,10 +877,12 @@ namespace BatchPdfPublisher
             DoorWindowScheduleReadResult source = new DoorWindowScheduleReadResult { SourceDxfName = "尚未拾取门窗表", Adapter = "等待用户选择" };
             try
             {
-                if (_doorWindowElevationForm != null && !_doorWindowElevationForm.IsDisposed) _doorWindowElevationForm.Close();
-                _doorWindowElevationForm = new DoorWindowElevationForm(document, source);
-                _doorWindowElevationForm.FormClosed += (sender, args) => _doorWindowElevationForm = null;
-                Application.ShowModelessDialog(_doorWindowElevationForm);
+                _doorWindowElevationForm?.Close();
+                var window = new DoorWindowElevationForm(document, source);
+                window.BindToDocument();
+                _doorWindowElevationForm = window;
+                window.Closed += (sender, args) => { if (ReferenceEquals(_doorWindowElevationForm, window)) _doorWindowElevationForm = null; };
+                Application.ShowModelessWindow(window);
             }
             catch (System.Exception exception)
             {

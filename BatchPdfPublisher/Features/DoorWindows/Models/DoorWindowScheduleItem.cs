@@ -79,6 +79,34 @@ namespace BatchPdfPublisher.Models
         /// <summary>排版时锁定到第几页（1 起）；0 表示未锁定，按流式排版自动分页。</summary>
         public int LockedPage { get; set; }
 
+        internal DoorWindowScheduleItem CopyDivisionDraft() => (DoorWindowScheduleItem)MemberwiseClone();
+
+        internal void ApplyDivisionDraft(DoorWindowScheduleItem draft)
+        {
+            DivisionPreset = draft.DivisionPreset;
+            OpeningMode = draft.OpeningMode;
+            CustomCellLayout = draft.CustomCellLayout;
+            CellOpeningModes = draft.CellOpeningModes;
+            CustomColumnRatios = CustomRowRatios = "1";
+            CustomColumnWidths = CustomRowHeights = null;
+            HasInstallationGap = draft.HasInstallationGap;
+            InstallationGap = draft.InstallationGap;
+            HasOuterFrame = draft.HasOuterFrame;
+            OuterFrameWidth = draft.OuterFrameWidth;
+            HasMullion = draft.HasMullion;
+            MullionWidth = draft.MullionWidth;
+            DoorFrameType = draft.DoorFrameType;
+            DoorFrameWidth = draft.DoorFrameWidth;
+            DoorPlacement = draft.DoorPlacement;
+            DoorEdgeDistance = draft.DoorEdgeDistance;
+            BayLeftSide = draft.BayLeftSide;
+            BayLeftDepth = draft.BayLeftDepth;
+            BayLeftCellLayout = draft.BayLeftCellLayout;
+            BayRightSide = draft.BayRightSide;
+            BayRightDepth = draft.BayRightDepth;
+            BayRightCellLayout = draft.BayRightCellLayout;
+        }
+
         public string SizeText { get { return Width > 0 && Height > 0 ? Width.ToString("0.##") + " × " + Height.ToString("0.##") : "未识别"; } }
         public string FrameSizeText { get { var gap = HasInstallationGap ? InstallationGap : 0d; return Width > gap * 2 && Height > gap * 2 ? (Width - gap * 2).ToString("0.##") + " × " + (Height - gap * 2).ToString("0.##") : "—"; } }
 
@@ -104,6 +132,7 @@ namespace BatchPdfPublisher.Models
     public sealed class DoorWindowFloorQuantity
     {
         public string FloorName { get; set; }
+        public string CadRegistrationStoreyId { get; set; }
         public int PerFloorQuantity { get; set; }
         public int FloorCount { get; set; } = 1;
         public int TotalQuantity { get { return Math.Max(0, PerFloorQuantity) * Math.Max(1, FloorCount); } }

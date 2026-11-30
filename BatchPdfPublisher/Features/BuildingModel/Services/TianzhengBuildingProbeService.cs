@@ -339,6 +339,14 @@ namespace BatchPdfPublisher.Features.BuildingModel.Services
             }
             catch (Exception ex) { record.Fields.Add(CadBuildingProbeRules.Field("OpeningCode",false,null,ex.Message)); }
         }
+
+        internal static string ReadRegisteredOpeningCode(Entity entity)
+        {
+            var record = new CadBuildingProbeEntity();
+            ReadOpeningLabel(entity, record);
+            return CadOpeningDefaults.ReadDisplayCode(record.Fields.FirstOrDefault(field => field.Name == "OpeningCode")?.Text);
+        }
+
         private static void ReadDisplayParts(Entity entity,CadBuildingProbeEntity record,HashSet<string> labels,int depth,ref int count)
         {
             if(depth>=6 || count>=2048)return;
@@ -348,7 +356,8 @@ namespace BatchPdfPublisher.Features.BuildingModel.Services
                 foreach(DBObject part in parts) {
                     if(++count>2048)break;
                     var text=part is DBText ? ((DBText)part).TextString : part is MText ? ((MText)part).Text : null;
-                    if(!string.IsNullOrWhiteSpace(text) && System.Text.RegularExpressions.Regex.IsMatch(text.Trim(),@"^[A-Za-z][A-Za-z0-9_\-\.]*\d[A-Za-z0-9_\-\.]*$"))labels.Add(text.Trim());
+                    var code = CadOpeningDefaults.ReadDisplayCode(text);
+                    if (code != null) labels.Add(code);
                     var line=part as Line;
                     if(line!=null) { record.DisplaySegments.Add(new CadProbeSegment { Start=Point(line.StartPoint),End=Point(line.EndPoint) });continue; }
                     var arc=part as Arc;

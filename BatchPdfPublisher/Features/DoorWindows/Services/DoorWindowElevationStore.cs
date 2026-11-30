@@ -29,17 +29,20 @@ namespace BatchPdfPublisher.Services
             catch { return null; }
         }
 
-        public void SaveSession(bool floorStatistics, string baseSourceHandle, IEnumerable<DoorWindowScheduleItem> baseItems, IEnumerable<DoorWindowFloorSourcePreference> floorSources)
+        public void SaveSession(bool floorStatistics, string baseSourceHandle, IEnumerable<DoorWindowScheduleItem> baseItems,
+            IEnumerable<DoorWindowFloorSourcePreference> floorSources, bool floorSourcesCleared, bool baseSourceWasLayered)
         {
             var projectName = new PublishPlanStore().GetActiveProject()?.Name ?? "默认项目";
             var items = (baseItems ?? Enumerable.Empty<DoorWindowScheduleItem>()).Where(x => x != null).ToList();
             var existing = LoadSession();
-            if (items.Count == 0 && existing != null && existing.BaseItems != null && existing.BaseItems.Count > 0)
+            if (!floorSourcesCleared && items.Count == 0 && existing != null && existing.BaseItems != null && existing.BaseItems.Count > 0)
                 items = existing.BaseItems;
             var session = new DoorWindowElevationSession
             {
                 ProjectName = projectName,
                 FloorStatistics = floorStatistics,
+                FloorSourcesCleared = floorSourcesCleared,
+                BaseSourceWasLayered = baseSourceWasLayered,
                 BaseSourceHandle = baseSourceHandle,
                 BaseItems = items,
                 FloorSources = (floorSources ?? Enumerable.Empty<DoorWindowFloorSourcePreference>()).ToList()

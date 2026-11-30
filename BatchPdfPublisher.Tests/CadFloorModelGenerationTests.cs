@@ -221,6 +221,16 @@ internal static class CadFloorModelGenerationTests
         var rangeGenerated=CadFloorModelGeneration.Build(rangeModel,registry,"range");
         Check(rangeGenerated.Walls.Count==1 && StandardStoreyLayout.Materialize(rangeGenerated).Walls.Count==12
             && registry.BuildSchedule(rangeGenerated).Single().Quantity==12,"One standard-range CAD capture must generate twelve actual floors and count twelve openings.");
+        var scheduleGroups = registry.ScheduleFloorGroups(rangeGenerated);
+        var groupedSchedule = registry.BuildScheduleForFloors(scheduleGroups).Single();
+        var compactQuantity = groupedSchedule.FloorQuantities.Single();
+        Check(scheduleGroups.Single().Name == "1～12层" && compactQuantity.CadRegistrationStoreyId == "1F"
+            && compactQuantity.PerFloorQuantity == 1 && compactQuantity.FloorCount == 12 && groupedSchedule.Quantity == 12,
+            "The standard range must display one column with the source identity, multiplier and unchanged total.");
+        rangeGenerated.Storeys.RemoveAll(storey => storey.Id == "3F");
+        var splitRange = registry.ScheduleFloorGroups(rangeGenerated).Single();
+        Check(splitRange.Name == "1～2层、4～12层" && splitRange.Storeys.Count == 11,
+            "A shared registration with a gap must list the covered floors without filling the gap.");
         var rangeRow=new CadFloorRegistrationRow { Storey=rangeGenerated.FindStorey("1F") };
         Check(rangeRow.Name=="1～12层" && rangeRow.ElevationDisplay=="0～33000" && rangeRow.CanRegister,
             "CAD registration must display the range and per-floor elevations, with one active capture action.");

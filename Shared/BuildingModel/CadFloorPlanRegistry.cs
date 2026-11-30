@@ -37,16 +37,26 @@ namespace BatchPdfPublisher.BuildingModel
 
     public static class CadOpeningDefaults
     {
+        public static string NormalizeCode(string code) =>
+            Regex.Replace((code ?? "").Trim().Normalize(System.Text.NormalizationForm.FormKC).ToUpperInvariant(), @"\s+", "");
+
+        public static string ReadDisplayCode(string text)
+        {
+            var value = NormalizeCode(text);
+            return Regex.IsMatch(value, @"^(?:[A-Z][A-Z0-9_.-]*\d[A-Z0-9_.-]*|(?:FHM|FM|FHC|FC)[_.-]?[甲乙丙](?:级)?[A-Z0-9_.-]*)$")
+                ? value : null;
+        }
+
         public static bool HasCode(string code)
         {
-            var value=(code??"").Trim();
-            return value.Length>0 && value!="—" && value!="-" && value!="待确认" && value!="未读到";
+            var value = NormalizeCode(code);
+            return value.Length > 0 && value != "—" && value != "-" && value != "待确认" && value != "未读到" && value != "无" && value != "未编号";
         }
         public static string Kind(string code,string kind)
         {
             if(kind=="门连窗")return "门联窗";
             if(kind=="门" || kind=="窗" || kind=="门联窗" || kind=="洞口") return kind;
-            var value=Regex.Replace((code??"").Trim().ToUpperInvariant(),@"\s+","");
+            var value=NormalizeCode(code);
             if(value.StartsWith("MLC") || value.StartsWith("门联窗") || value.StartsWith("门连窗"))return "门联窗";
             if(new[] { "M","FM","FHM","RFM","TLM","BM","门" }.Any(prefix=>value.StartsWith(prefix,StringComparison.Ordinal)))return "门";
             // A generic window is a usable default; detailed types belong to MCLM.
@@ -145,6 +155,20 @@ namespace BatchPdfPublisher.BuildingModel
                 : CadOpeningDefaults.Code(new CadFloorOpeningItem { Kind=r.Kind,Width=r.Width,Height=r.Height }),r=>r.Width,r=>r.Height);
             foreach(var row in rows)row.SetResolvedCode(codes[row]);
         }
+    }
+
+    public sealed class CadScheduleFloorGroup
+    {
+        internal CadScheduleFloorGroup(string sourceId, string name, IReadOnlyList<StoreyModel> storeys)
+        {
+            SourceId = sourceId;
+            Name = name;
+            Storeys = storeys;
+        }
+
+        public string SourceId { get; }
+        public string Name { get; }
+        public IReadOnlyList<StoreyModel> Storeys { get; }
     }
 
     public sealed class CadFloorPlanRegistry
@@ -291,34 +315,199 @@ namespace BatchPdfPublisher.BuildingModel
                 && (f.Floor.Alignment.ModelBase.X != context.Alignment.ModelBase.X || f.Floor.Alignment.ModelBase.Y != context.Alignment.ModelBase.Y)))
                 throw new InvalidDataException("各层必须使用同一模型基点坐标，请沿用已登记楼层的模型基点。");
         }
-        public List<DoorWindowScheduleItem> BuildSchedule(BuildingModelDocument model)
+        public List<CadScheduleFloorGroup> ScheduleFloorGroups(BuildingModelDocument model, bool groupStandardFloors = true)
         {
-            var codes=ResolveCodes();
-            var instances = model.Storeys.SelectMany(storey =>
+            return model.Storeys.Where(storey => Find(ScheduleSourceId(storey)) != null)
+                .GroupBy(storey => groupStandardFloors ? ScheduleSourceId(storey) : storey.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(group =>
+                {
+                    var storeys = group.ToList();
+                    return new CadScheduleFloorGroup(ScheduleSourceId(storeys[0]), FormatScheduleFloors(storeys), storeys);
+                }).ToList();
+        }
+
+        private static string ScheduleSourceId(StoreyModel storey) =>
+            string.IsNullOrWhiteSpace(storey.TemplateStoreyId) ? storey.Id : storey.TemplateStoreyId;
+
+        private static string FormatScheduleFloors(IReadOnlyList<StoreyModel> storeys)
+        {
+            var labels = new List<string>();
+            for (var start = 0; start < storeys.Count;)
             {
-                var sourceId = string.IsNullOrWhiteSpace(storey.TemplateStoreyId) ? storey.Id : storey.TemplateStoreyId;
-                var capture = Find(sourceId);
-                return (capture?.Openings ?? new List<CadFloorOpeningItem>()).Where(x => x.Include)
-                    .Select(x => new { Storey = storey, Opening = x });
-            });
+                var end = start + 1;
+                if (TryReadNumberedFloor(storeys[start].Name, out var first))
+                {
+                    while (end < storeys.Count && TryReadNumberedFloor(storeys[end].Name, out var next)
+                        && next == (long)first + end - start)
+                        end++;
+                    if (end - start > 1)
+                    {
+                        labels.Add(first + "～" + storeys[end - 1].Name);
+                        start = end;
+                        continue;
+                    }
+                }
+                labels.Add(storeys[start].Name);
+                start = end;
+            }
+            return string.Join("、", labels);
+        }
+
+        private static bool TryReadNumberedFloor(string name, out int number)
+        {
+            number = 0;
+            return !string.IsNullOrEmpty(name) && name.EndsWith("层", StringComparison.Ordinal)
+                && int.TryParse(name.Substring(0, name.Length - 1), out number) && number > 0;
+        }
+
+        public List<DoorWindowScheduleItem> BuildSchedule(BuildingModelDocument model) =>
+            BuildScheduleForFloors(ScheduleFloorGroups(model, groupStandardFloors: false));
+
+        public static string ScheduleOpeningKey(string storeyId, string handle) => storeyId + "/" + handle;
+
+        private static string ScheduleLabel(CadFloorPlanCapture capture, CadFloorOpeningItem opening, IReadOnlyDictionary<string, string> labels) =>
+            labels != null && labels.TryGetValue(ScheduleOpeningKey(capture.Floor.Storey.Id, opening.SourceHandle), out var label) ? label : null;
+
+        public List<DoorWindowScheduleItem> BuildScheduleForFloors(IReadOnlyList<CadScheduleFloorGroup> floors,
+            IReadOnlyDictionary<string, string> labels = null)
+            => BuildScheduleForFloors(floors, labels, null);
+
+        private List<DoorWindowScheduleItem> BuildScheduleForFloors(IReadOnlyList<CadScheduleFloorGroup> floors,
+            IReadOnlyDictionary<string, string> labels, ISet<CadFloorOpeningItem> recounted)
+        {
+            bool CountOpening(CadFloorOpeningItem opening) => opening.Include && (recounted == null || !recounted.Contains(opening));
+            var nativeLabels = Floors.SelectMany(capture => capture.Openings.Where(CountOpening)
+                    .Select(opening => new { Opening = opening, Label = ScheduleLabel(capture, opening, labels) }))
+                .ToDictionary(x => x.Opening, x => x.Label);
+            string SourceCode(CadFloorOpeningItem opening) => nativeLabels[opening] ?? opening.ModelCode;
+            var codes = ResolveCodes(nativeLabels.Keys, SourceCode, opening => opening.Width.GetValueOrDefault(),
+                opening => opening.Height.GetValueOrDefault());
+            var instances = floors.SelectMany(floor => (Find(floor.SourceId)?.Openings ?? Enumerable.Empty<CadFloorOpeningItem>()).Where(CountOpening)
+                .Select(opening => new { Floor = floor, Opening = opening }));
             var rows = new List<DoorWindowScheduleItem>();
             foreach (var group in instances.GroupBy(x => new { Code = codes[x.Opening].ToUpperInvariant(),
-                x.Opening.Width, x.Opening.Height, Kind=x.Opening.ModelKind, x.Opening.Sill }))
+                x.Opening.Width, x.Opening.Height, Kind = nativeLabels[x.Opening] == null ? x.Opening.ModelKind : CadOpeningDefaults.Kind(nativeLabels[x.Opening], null), x.Opening.Sill }))
             {
                 var opening = group.First().Opening;
-                var row = new DoorWindowScheduleItem { Code = codes[opening], CadRegistrationCode = opening.ModelCode, CadRegistrationSill = opening.Sill, Width = opening.Width.Value,
-                    Height = opening.Height.Value, SourceCategory = opening.ModelKind,
-                    ElevationType = opening.ModelKind == "门" ? "普通门" : opening.ModelKind == "窗" ? "普通窗" : opening.ModelKind,
-                    Quantity = group.Count(), SillHeight = opening.Sill ?? 0, SillHeightSuppressed = !opening.Sill.HasValue,
+                var row = new DoorWindowScheduleItem { Code = codes[opening], CadRegistrationCode = SourceCode(opening), CadRegistrationSill = opening.Sill, Width = opening.Width.Value,
+                    Height = opening.Height.Value, SourceCategory = group.Key.Kind,
+                    ElevationType = BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode(SourceCode(opening), group.Key.Kind),
+                    SillHeight = opening.Sill ?? 0, SillHeightSuppressed = !opening.Sill.HasValue,
                     SillHeightFromCadRegistration = opening.Sill.HasValue,
-                    DivisionPreset = "未设置", OpeningMode = "未设置", SourceNote = "CAD 楼层登记 · 天正洞口"+(CadOpeningDefaults.HasCode(opening.Code) ? "" : " · 自动编号") };
-                foreach (var floor in group.GroupBy(x => x.Storey.Id))
-                    row.FloorQuantities.Add(new DoorWindowFloorQuantity { FloorName = floor.First().Storey.Name, PerFloorQuantity = floor.Count(), FloorCount = 1 });
+                    DivisionPreset = "未设置", OpeningMode = "未设置", SourceNote = "CAD 楼层登记 · 天正洞口"
+                        + (nativeLabels[opening] != null || CadOpeningDefaults.HasCode(opening.Code) ? "" : " · 自动编号") };
+                foreach (var floor in group.GroupBy(x => x.Floor))
+                    row.FloorQuantities.Add(new DoorWindowFloorQuantity
+                    {
+                        FloorName = floor.Key.Name,
+                        CadRegistrationStoreyId = floor.Key.Storeys.Any(storey => string.Equals(storey.Id, floor.Key.SourceId, StringComparison.OrdinalIgnoreCase))
+                            ? floor.Key.SourceId : null,
+                        PerFloorQuantity = floor.Count(),
+                        FloorCount = floor.Key.Storeys.Count
+                    });
+                row.Quantity = row.FloorQuantities.Sum(floor => floor.TotalQuantity);
                 rows.Add(row);
             }
             return rows;
         }
-        public void UpdateScheduleSills(BuildingModelDocument model, IEnumerable<DoorWindowScheduleItem> items)
+
+        public List<DoorWindowScheduleItem> ReconcileScheduleWithTable(IReadOnlyList<CadScheduleFloorGroup> floors,
+            IReadOnlyDictionary<string, string> labels, IReadOnlyList<DoorWindowScheduleItem> referenceRows)
+        {
+            if (floors.Count == 0 || referenceRows.Count == 0) return null;
+            var referenceFloors = referenceRows[0].FloorQuantities;
+            if (referenceFloors.Count != floors.Count
+                || referenceFloors.Select(quantity => ReferenceFloorName(quantity.FloorName)).Distinct().Count() != floors.Count
+                || floors.Any(floor => !referenceFloors.Any(q => ReferenceFloorName(q.FloorName) == ReferenceFloorName(floor.Name)
+                    && q.FloorCount == floor.Storeys.Count))) return null;
+
+            var recounted = new HashSet<CadFloorOpeningItem>();
+            var supplements = new List<(CadScheduleFloorGroup Floor, DoorWindowScheduleItem Row, int Count)>();
+            foreach (var floor in floors)
+            {
+                var capture = Find(floor.SourceId);
+                var named = new Dictionary<(string Code, double Width, double Height), int>();
+                var unnamed = new List<CadFloorOpeningItem>();
+                foreach (var opening in capture.Openings.Where(item => item.Include))
+                {
+                    var code = ScheduleLabel(capture, opening, labels) ?? opening.Code;
+                    if (!CadOpeningDefaults.HasCode(code))
+                    {
+                        unnamed.Add(opening);
+                        continue;
+                    }
+                    var key = (CadOpeningDefaults.NormalizeCode(code), Math.Round(opening.Width.Value, 2), Math.Round(opening.Height.Value, 2));
+                    named.TryGetValue(key, out var quantity);
+                    named[key] = quantity + 1;
+                }
+
+                var deficits = new List<(DoorWindowScheduleItem Row, int Count)>();
+                foreach (var row in referenceRows)
+                {
+                    var count = row.FloorQuantities.FirstOrDefault(q => ReferenceFloorName(q.FloorName) == ReferenceFloorName(floor.Name))?.PerFloorQuantity ?? 0;
+                    if (count <= 0) continue;
+                    if (!CadOpeningDefaults.HasCode(row.Code) || row.SourceNote?.Contains("自动编号") == true) return null;
+                    var key = (CadOpeningDefaults.NormalizeCode(row.Code), Math.Round(row.Width, 2), Math.Round(row.Height, 2));
+                    named.TryGetValue(key, out var known);
+                    if (known > count) return null;
+                    named.Remove(key);
+                    if (known < count) deficits.Add((row, count - known));
+                }
+                if (named.Count != 0) return null;
+
+                foreach (var size in deficits.GroupBy(item => (Width: Math.Round(item.Row.Width, 2), Height: Math.Round(item.Row.Height, 2))))
+                {
+                    var matches = unnamed.Where(item => Math.Round(item.Width.Value, 2) == size.Key.Width
+                        && Math.Round(item.Height.Value, 2) == size.Key.Height).ToList();
+                    // A counted cohort may include multiple table types. Keep their totals without assigning
+                    // a number to any individual CAD object or writing the registration.
+                    if (matches.Count != size.Sum(item => item.Count)) return null;
+                    recounted.UnionWith(matches);
+                    supplements.AddRange(size.Select(item => (floor, item.Row, item.Count)));
+                }
+            }
+            if (supplements.Count == 0) return null;
+
+            var result = BuildScheduleForFloors(floors, labels, recounted);
+            foreach (var group in supplements.GroupBy(item => item.Row))
+            {
+                var reference = group.Key;
+                var known = result.Where(item => string.Equals(item.CadRegistrationCode, reference.Code, StringComparison.OrdinalIgnoreCase)
+                    && Math.Abs(item.Width - reference.Width) < .01 && Math.Abs(item.Height - reference.Height) < .01).Take(2).ToList();
+                if (known.Count > 1) return null;
+                var row = known.SingleOrDefault();
+                if (row == null)
+                {
+                    row = new DoorWindowScheduleItem
+                    {
+                        Code = reference.Code, Width = reference.Width, Height = reference.Height, ElevationType = reference.ElevationType,
+                        SourceCategory = CadOpeningDefaults.Kind(reference.Code, null), SillHeightSuppressed = true,
+                        DivisionPreset = "未设置", OpeningMode = "未设置", SourceNote = "CAD 楼层登记 · 原图门窗表补齐编号"
+                    };
+                    result.Add(row);
+                }
+                foreach (var item in group)
+                {
+                    var floor = row.FloorQuantities.FirstOrDefault(q => q.CadRegistrationStoreyId == item.Floor.SourceId);
+                    if (floor == null)
+                    {
+                        floor = new DoorWindowFloorQuantity { FloorName = item.Floor.Name, CadRegistrationStoreyId = item.Floor.SourceId, FloorCount = item.Floor.Storeys.Count };
+                        row.FloorQuantities.Add(floor);
+                    }
+                    floor.PerFloorQuantity += item.Count;
+                }
+                row.Quantity = row.FloorQuantities.Sum(quantity => quantity.TotalQuantity);
+            }
+            return result;
+        }
+
+        private static string ReferenceFloorName(string name)
+        {
+            var normalized = Regex.Replace(CadOpeningDefaults.NormalizeCode(name), "[～–—至到]", "~");
+            return normalized == "顶层" || normalized == "屋面层" ? "屋顶层" : normalized;
+        }
+        public void UpdateScheduleSills(BuildingModelDocument model, IEnumerable<DoorWindowScheduleItem> items,
+            IReadOnlyDictionary<string, string> labels = null)
         {
             var rows = items.Where(i=>!string.IsNullOrWhiteSpace(i.CadRegistrationCode)).ToList();
             var updated = new HashSet<DoorWindowScheduleItem>();
@@ -328,10 +517,14 @@ namespace BatchPdfPublisher.BuildingModel
                 var name = model.FindStorey(capture.Floor.Storey.Id)?.Name;
                 foreach (var opening in capture.Openings.Where(x=>x.Include))
                 {
-                    var matches = rows.Where(r=>string.Equals(r.CadRegistrationCode,opening.ModelCode,StringComparison.OrdinalIgnoreCase)
+                    var label = ScheduleLabel(capture, opening, labels);
+                    var kind = label == null ? opening.ModelKind : CadOpeningDefaults.Kind(label, null);
+                    var matches = rows.Where(r=>string.Equals(r.CadRegistrationCode,label ?? opening.ModelCode,StringComparison.OrdinalIgnoreCase)
                         && Math.Abs(r.Width-opening.Width.Value)<0.01 && Math.Abs(r.Height-opening.Height.Value)<0.01
-                        && r.CadRegistrationSill == opening.Sill && r.SourceCategory == opening.ModelKind
-                        && r.FloorQuantities.Any(q=>q.FloorName == name && q.PerFloorQuantity > 0)).ToList();
+                        && r.CadRegistrationSill == opening.Sill && r.SourceCategory == kind
+                        && r.FloorQuantities.Any(q => q.PerFloorQuantity > 0
+                            && (string.IsNullOrEmpty(q.CadRegistrationStoreyId) ? q.FloorName == name
+                                : string.Equals(q.CadRegistrationStoreyId, capture.Floor.Storey.Id, StringComparison.OrdinalIgnoreCase)))).ToList();
                     if (matches.Count != 1) continue;
                     var row = matches[0]; var sill = row.SillHeightSuppressed ? (double?)null : row.SillHeight;
                     if (sill == opening.Sill) continue;

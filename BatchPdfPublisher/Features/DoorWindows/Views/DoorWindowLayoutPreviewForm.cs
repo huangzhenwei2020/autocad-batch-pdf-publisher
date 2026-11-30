@@ -3,99 +3,90 @@ using BatchPdfPublisher.Models;
 using BatchPdfPublisher.Services;
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Linq;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using static BatchPdfPublisher.Views.DoorWindowWpfUi;
 
 namespace BatchPdfPublisher.Views
 {
-    /// <summary>
-    /// 门窗立面排版预览对话框：选择排版图框、调整排版范围（页边距/页间距），
-    /// 在预览中拖拽门窗调整顺序，确认后按当前顺序与范围插入 CAD。
-    /// </summary>
-    internal sealed class DoorWindowLayoutPreviewForm : DpiAwareForm
+    internal sealed class DoorWindowLayoutPreviewForm : Window
     {
         private readonly IList<DoorWindowScheduleItem> _source;
+        private readonly IList<DoorWindowScheduleItem> _scheduleItems;
         private readonly Document _document;
         private readonly int _scale;
         private readonly FrameDefinition _initialFrame;
         private readonly List<FrameDefinition> _frames;
         private readonly DoorWindowLayoutPreviewControl _preview = new DoorWindowLayoutPreviewControl();
-        private readonly ComboBox _frameChoice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Height = 28 };
-        private readonly TextBox _leftMargin = new TextBox { Width = 52 }, _rightMargin = new TextBox { Width = 52 }, _topMargin = new TextBox { Width = 52 }, _bottomMargin = new TextBox { Width = 52 }, _pageGap = new TextBox { Width = 52 }, _itemGap = new TextBox { Width = 52 }, _boundaryGap = new TextBox { Width = 52 };
-        private readonly CheckBox _includeSchedule = new CheckBox { Text = "同时插入门窗表", AutoSize = true, Margin = new Padding(8, 7, 0, 0) };
-        private readonly CheckBox _includeNotes = new CheckBox { Text = "门窗设计说明", AutoSize = true, Margin = new Padding(8, 7, 0, 0) };
-        private readonly CheckBox _autoFrame = new CheckBox { Text = "自动最小图框", AutoSize = true, Margin = new Padding(8, 7, 0, 0) };
-        private readonly CheckBox _useTianzhengTitle = new CheckBox { Text = "天正图名标注", AutoSize = true, Margin = new Padding(8, 7, 0, 0), Checked = true };
-        private readonly Label _summary = new Label { AutoSize = true, ForeColor = Color.FromArgb(60, 75, 92) };
-
+        private readonly ComboBox _frameChoice = new ComboBox();
+        private readonly TextBox _pageGap = new TextBox(), _itemGap = new TextBox(), _boundaryGap = new TextBox();
+        private readonly CheckBox _includeSchedule = new CheckBox { Content = "同时插入门窗表" };
+        private readonly CheckBox _includeNotes = new CheckBox { Content = "门窗设计说明" };
+        private readonly CheckBox _autoFrame = new CheckBox { Content = "自动选择最小图框" };
+        private readonly CheckBox _useTianzhengTitle = new CheckBox { Content = "天正图名标注", IsChecked = true };
+        private readonly TextBlock _summary = Text("", 12, true);
         public DoorWindowElevationInsertionService.DoorWindowLayoutOptions Options { get; private set; }
         public IList<DoorWindowScheduleItem> OrderedItems => _preview.OrderedItems;
         public FrameDefinition SelectedLayoutFrame => SelectedFrame();
 
-        public DoorWindowLayoutPreviewForm(Document document, IList<DoorWindowScheduleItem> items, int drawingScale, FrameDefinition selectedFrame, bool includeSchedule, bool includeNotes, bool useTianzhengTitle)
+        public DoorWindowLayoutPreviewForm(Document document, IList<DoorWindowScheduleItem> items, int drawingScale, FrameDefinition selectedFrame,
+            bool includeSchedule, bool includeNotes, bool useTianzhengTitle, IList<DoorWindowScheduleItem> scheduleItems = null)
         {
             _document = document;
-            _source = DoorWindowElevationInsertionService.ExpandFireRescueElevations(items);
+            _scheduleItems = scheduleItems;
+            _source = DoorWindowElevationInsertionService.ExpandFireRescueElevations(items).Select(item => item.CopyDivisionDraft()).ToList();
             _scale = Math.Max(1, drawingScale);
             _frames = new PublishPlanStore().LoadInsertionFrames().Where(x => !string.IsNullOrWhiteSpace(x.BlockName)).ToList();
             var saved = LoadSavedMargins();
             _initialFrame = selectedFrame
                 ?? _frames.FirstOrDefault(x => !string.IsNullOrWhiteSpace(saved.LayoutFrameRegistrationId) && string.Equals(x.RegistrationId, saved.LayoutFrameRegistrationId, StringComparison.OrdinalIgnoreCase))
                 ?? _frames.FirstOrDefault(x => !string.IsNullOrWhiteSpace(saved.LayoutFrameBlockName) && string.Equals(x.BlockName, saved.LayoutFrameBlockName, StringComparison.OrdinalIgnoreCase));
-            Text = "门窗立面排版预览"; StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.Sizable; MinimizeBox = false;
-            ClientSize = new Size(980, 640); MinimumSize = new Size(820, 520); Font = new Font("Microsoft YaHei UI", 9F); BackColor = Color.White;
-
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, BackColor = Color.White };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
-
-            var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, Padding = new Padding(12, 10, 8, 6), BackColor = Color.FromArgb(245, 247, 250) };
-            toolbar.Controls.Add(LabelFor("排版图框"));
+            Setup(this, "门窗立面排版", 1120, 680, 750, 480);
+            var root = new DockPanel { Margin = new Thickness(14) };
+            var footer = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            actions.Children.Add(Button("取消", Close));
+            actions.Children.Add(Button("确认排版并插入", Confirm, "Publish", true));
+            DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(actions); footer.Children.Add(_summary);
+            DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
+            var settings = new StackPanel { Margin = new Thickness(10) };
             foreach (var frame in _frames) _frameChoice.Items.Add(new FrameChoice { Frame = frame });
-            if (_frameChoice.Items.Count == 0) _frameChoice.Items.Add(new FrameChoice());
-            var index = _frames.FindIndex(x => _initialFrame != null
-                && (!string.IsNullOrWhiteSpace(_initialFrame.RegistrationId)
-                    ? string.Equals(x.RegistrationId, _initialFrame.RegistrationId, StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(x.BlockName, _initialFrame.BlockName, StringComparison.OrdinalIgnoreCase)));
-            _frameChoice.SelectedIndex = index >= 0 ? index : 0;
-            _frameChoice.SelectedIndexChanged += (s, e) => { SaveMargins(); RefreshLayout(); };
-            toolbar.Controls.Add(_frameChoice);
-            toolbar.Controls.Add(LabelFor("页间距")); toolbar.Controls.Add(_pageGap);
-            toolbar.Controls.Add(LabelFor("门窗间距")); toolbar.Controls.Add(_itemGap);
-            toolbar.Controls.Add(LabelFor("边界间距")); toolbar.Controls.Add(_boundaryGap);
-            _includeSchedule.Checked = includeSchedule;
-            _includeSchedule.CheckedChanged += (s, e) => { _includeNotes.Enabled = _includeSchedule.Checked; RefreshLayout(); };
-            toolbar.Controls.Add(_includeSchedule);
-            _includeNotes.Checked = includeNotes;
-            _includeNotes.CheckedChanged += (s, e) => RefreshLayout();
-            _includeNotes.Enabled = _includeSchedule.Checked;
-            toolbar.Controls.Add(_includeNotes);
-            _autoFrame.CheckedChanged += (s, e) => { if (_autoFrame.Checked) ApplyAutoFrame(); else { Options = ReadOptions(); RefreshSummary(); } };
-            toolbar.Controls.Add(_autoFrame);
-            _useTianzhengTitle.Checked = useTianzhengTitle;
-            _useTianzhengTitle.CheckedChanged += (s, e) => { Options = ReadOptions(); RefreshSummary(); };
-            toolbar.Controls.Add(_useTianzhengTitle);
-            var lockButton = ButtonFor("锁定到本页"); lockButton.Click += (s, e) => { _preview.LockSelectedToPage(); RefreshSummary(); }; toolbar.Controls.Add(lockButton);
-            var unlockButton = ButtonFor("解锁"); unlockButton.Click += (s, e) => { _preview.UnlockSelected(); RefreshSummary(); }; toolbar.Controls.Add(unlockButton);
-            var registerRange = ButtonFor("登记排版范围"); registerRange.Click += (s, e) => RegisterLayoutRange(); toolbar.Controls.Add(registerRange);
-            var hint = new Label { Text = "排版范围读取自图框登记；门窗表和设计说明排在门窗之后。", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(10, 6, 0, 0) };
-            toolbar.Controls.Add(hint);
-            root.Controls.Add(toolbar, 0, 0);
-
-            root.Controls.Add(_preview, 0, 1);
-
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12, 8, 12, 8), ColumnCount = 2, BackColor = Color.FromArgb(245, 247, 250) };
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _summary.Margin = new Padding(0, 8, 0, 0); footer.Controls.Add(_summary, 0, 0);
-            var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft };
-            var cancel = ButtonFor("取消"); cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); }; buttons.Controls.Add(cancel);
-            var ok = ButtonFor("确认排版并插入"); ok.Click += (s, e) => Confirm(); buttons.Controls.Add(ok);
-            footer.Controls.Add(buttons, 1, 0); root.Controls.Add(footer, 0, 2);
-            Controls.Add(root);
+            if (_frames.Count == 0) _frameChoice.Items.Add(new FrameChoice());
+            _frameChoice.SelectedIndex = Math.Max(0, _frames.IndexOf(_initialFrame));
+            Field(settings, "登记图框", _frameChoice);
+            settings.Children.Add(Button("登记排版范围", RegisterLayoutRange, "Select"));
+            Field(settings, "页间距 mm", _pageGap);
+            Field(settings, "门窗间距 mm", _itemGap);
+            Field(settings, "边界间距 mm", _boundaryGap);
+            _includeSchedule.IsChecked = includeSchedule;
+            _includeNotes.IsChecked = includeNotes;
+            _includeNotes.IsEnabled = includeSchedule;
+            _useTianzhengTitle.IsChecked = useTianzhengTitle;
+            foreach (var toggle in new[] { _autoFrame, _includeSchedule, _includeNotes, _useTianzhengTitle })
+            { toggle.Margin = new Thickness(0, 7, 0, 0); settings.Children.Add(toggle); }
+            var right = Card(Panel("图框与排版", Scroll(settings)));
+            right.Width = 222; right.Margin = new Thickness(10, 0, 0, 0);
+            DockPanel.SetDock(right, Dock.Right); root.Children.Add(right);
+            var tools = new StackPanel { Orientation = Orientation.Horizontal };
+            tools.Children.Add(Button("锁定到本页", _preview.LockSelectedToPage));
+            tools.Children.Add(Button("解锁", _preview.UnlockSelected));
+            tools.Children.Add(Button("适合视图", _preview.Fit, "Frame"));
+            var preview = Card(Panel("排版预览", _preview, tools));
+            preview.ToolTip = "拖动门窗调整顺序 · 跨页拖动锁定到目标页 · 滚轮缩放 · 右键平移";
+            root.Children.Add(preview); Content = root;
 
             SetMargins(saved);
-            FormClosing += (s, e) => SaveMargins();
-            Shown += (s, e) => { RefreshLayout(); ShowMissingRangeReminder(); };
+            _frameChoice.SelectionChanged += (s, e) => RefreshLayout();
+            _includeSchedule.Click += (s, e) => { _includeNotes.IsEnabled = _includeSchedule.IsChecked == true; RefreshLayout(); };
+            _includeNotes.Click += (s, e) => RefreshLayout();
+            _autoFrame.Click += (s, e) => { if (_autoFrame.IsChecked == true) ApplyAutoFrame(); };
+            _useTianzhengTitle.Click += (s, e) => RefreshLayout();
+            foreach (var input in new[] { _pageGap, _itemGap, _boundaryGap })
+                input.LostKeyboardFocus += (s, e) => RefreshLayout();
+            _preview.OrderChanged += RefreshSummary;
+            Closing += (s, e) => SaveMargins();
+            ContentRendered += (s, e) => { RefreshLayout(); ShowMissingRangeReminder(); };
         }
 
         /// <summary>排版参数持久化路径：记录上次使用的边距/页间距，下次打开自动恢复。</summary>
@@ -174,10 +165,9 @@ namespace BatchPdfPublisher.Views
 
         private void SetMargins(DoorWindowElevationInsertionService.DoorWindowLayoutOptions options)
         {
-            _leftMargin.Text = options.LeftMargin.ToString("0.##"); _rightMargin.Text = options.RightMargin.ToString("0.##");
-            _topMargin.Text = options.TopMargin.ToString("0.##"); _bottomMargin.Text = options.BottomMargin.ToString("0.##"); _pageGap.Text = options.PageGap.ToString("0.##");
-            _itemGap.Text = options.ItemGap.ToString("0.##");
-            _boundaryGap.Text = options.BoundaryGap.ToString("0.##");
+            _pageGap.Text = options.PageGap.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            _itemGap.Text = options.ItemGap.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            _boundaryGap.Text = options.BoundaryGap.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         private DoorWindowElevationInsertionService.DoorWindowLayoutOptions ReadOptions()
@@ -191,31 +181,35 @@ namespace BatchPdfPublisher.Views
                 BoundaryGap = Parse(_boundaryGap.Text, 10d),
                 LayoutFrameRegistrationId = SelectedFrame() == null ? null : SelectedFrame().RegistrationId,
                 LayoutFrameBlockName = SelectedFrame() == null ? null : SelectedFrame().BlockName,
-                IncludeSchedule = _includeSchedule.Checked,
-                IncludeScheduleNotes = _includeSchedule.Checked && _includeNotes.Checked,
-                UseTianzhengTitle = _useTianzhengTitle.Checked
+                IncludeSchedule = (_includeSchedule.IsChecked == true),
+                ScheduleItems = _scheduleItems,
+                IncludeScheduleNotes = (_includeSchedule.IsChecked == true) && (_includeNotes.IsChecked == true),
+                UseTianzhengTitle = (_useTianzhengTitle.IsChecked == true)
             };
         }
 
         private async void RegisterLayoutRange()
         {
             var frame = SelectedFrame();
-            if (frame == null) { MessageBox.Show(this, "请选择排版图框。", Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (frame == null) { MessageBox.Show(this, "请选择排版图框。", Title, MessageBoxButton.OK, MessageBoxImage.Information); return; }
             if (!FrameLayoutRangeService.ConfirmCompanyRangeUpdate(frame)) return;
-            Hide(); DetailLayoutOptions selected = null; Exception failure = null;
+            DetailLayoutOptions selected = null; Exception failure = null;
             try
             {
                 var current = new DetailLayoutOptions { ItemGap = Parse(_itemGap.Text, 5d), PageGap = Parse(_pageGap.Text, 30d) };
                 await CadCommandContext.ExecuteAsync(() =>
                 {
-                    var anchor = DetailLayoutService.InsertFrameForRange(_document, frame, 1);
-                    if (anchor != null) selected = DetailLayoutService.PromptLayoutRange(_document, frame, 1, anchor, current);
-                    if (selected != null) FrameLayoutRangeService.SaveRange(frame, selected.LeftMargin, selected.RightMargin, selected.TopMargin, selected.BottomMargin);
+                    using (_document.Editor.StartUserInteraction(this))
+                    {
+                        var anchor = DetailLayoutService.InsertFrameForRange(_document, frame, 1);
+                        if (anchor != null) selected = DetailLayoutService.PromptLayoutRange(_document, frame, 1, anchor, current);
+                        if (selected != null)
+                            FrameLayoutRangeService.SaveRange(frame, selected.LeftMargin, selected.RightMargin, selected.TopMargin, selected.BottomMargin);
+                    }
                 });
             }
             catch (Exception exception) { failure = exception; }
-            finally { if (!IsDisposed) { Show(); Activate(); } }
-            if (failure != null) { MessageBox.Show(this, failure.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (failure != null) { MessageBox.Show(this, failure.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); return; }
             if (selected != null) RefreshLayout();
         }
         private static double Parse(string text, double fallback) { double value; return double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value) && value >= 0 ? value : fallback; }
@@ -260,7 +254,7 @@ namespace BatchPdfPublisher.Views
         private void ShowMissingRangeReminder()
         {
             var frame = SelectedFrame(); if (frame == null || FrameLayoutRangeService.HasValidRange(frame)) return;
-            MessageBox.Show(this, "当前图框尚未登记排版范围。\r\n\r\n请点击“登记排版范围”，程序将插入一个 1:1 图框供您框选，并把范围写入图框登记。", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "当前图框尚未登记排版范围。\r\n\r\n请点击“登记排版范围”，程序将插入一个 1:1 图框供您框选，并把范围写入图框登记。", Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         /// <summary>自动选择最小图框：比较页数与纸张面积，选出最省纸方案并切换到该图框。</summary>
@@ -272,7 +266,7 @@ namespace BatchPdfPublisher.Views
                 var best = DoorWindowElevationInsertionService.PickSmallestFrame(_preview.OrderedItems.ToList(), _scale, _frames, options);
                 if (best == null)
                 {
-                    _autoFrame.Checked = false;
+                    _autoFrame.IsChecked = false;
                     _summary.Text = "没有可放下的登记图框（请检查图框登记与排版参数）。";
                     return;
                 }
@@ -286,15 +280,13 @@ namespace BatchPdfPublisher.Views
         private void Confirm()
         {
             var frame = SelectedFrame();
-            if (frame == null) { MessageBox.Show(this, "请选择排版图框。", Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (frame == null) { MessageBox.Show(this, "请选择排版图框。", Title, MessageBoxButton.OK, MessageBoxImage.Information); return; }
             Options = ReadOptions();
             try { DoorWindowElevationInsertionService.ComputeLayout(_preview.OrderedItems, _scale, frame, Options); }
-            catch (Exception exception) { MessageBox.Show(this, "排版校验失败：" + exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            catch (Exception exception) { MessageBox.Show(this, "排版校验失败：" + exception.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); return; }
             SaveMargins();
-            DialogResult = DialogResult.OK; Close();
+            DialogResult = true;
         }
 
-        private static Label LabelFor(string text) { return new Label { Text = text, AutoSize = true, Margin = new Padding(6, 7, 2, 0), ForeColor = Color.FromArgb(45, 55, 70) }; }
-        private static Button ButtonFor(string text) { return new Button { Text = text, AutoSize = true, Height = 28, Margin = new Padding(4, 2, 0, 0), FlatStyle = FlatStyle.Standard }; }
     }
 }

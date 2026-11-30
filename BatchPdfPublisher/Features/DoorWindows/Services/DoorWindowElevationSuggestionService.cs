@@ -1,4 +1,5 @@
 using BatchPdfPublisher.Models;
+using BatchPdfPublisher.BuildingModel;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -57,9 +58,12 @@ namespace BatchPdfPublisher.Services
 
         public static string InferTypeFromCode(string code, string fallback)
         {
-            var value = Regex.Replace((code ?? string.Empty).Trim().ToUpperInvariant(), @"\s+", string.Empty);
+            var value = CadOpeningDefaults.NormalizeCode(code);
             if (value.StartsWith("RFM")) return "人防门";
-            if (value.StartsWith("FM") || value.StartsWith("FHM")) return FireType(value, "防火门");
+            if (value.StartsWith("FM") || value.StartsWith("FHM")) return FireType(value, fallback, "防火门");
+            if (value.StartsWith("FC") || value.StartsWith("FHC")) return FireType(value, fallback, "防火窗");
+            if ((fallback ?? "").Contains("防火门")) return FireType("", fallback, "防火门");
+            if ((fallback ?? "").Contains("防火窗")) return FireType("", fallback, "防火窗");
             if (value.StartsWith("TLM")) return "推拉门";
             if (value.StartsWith("BM")) return "百叶门";
             if (value.StartsWith("MLC")) return "门联窗";
@@ -69,12 +73,22 @@ namespace BatchPdfPublisher.Services
             if (value.StartsWith("TC")) return "凸窗";
             if (value.StartsWith("GC")) return "高窗";
             if (value.StartsWith("BYC") || value.StartsWith("BY")) return "百叶窗";
-            if (value.StartsWith("FC") || value.StartsWith("FHC")) return FireType(value, "防火窗");
             if (value.StartsWith("C")) return "普通窗";
             if (value.StartsWith("M")) return "普通门";
             if (fallback == "门") return "普通门";
             if (fallback == "窗") return "普通窗";
             return string.IsNullOrWhiteSpace(fallback) ? "待确认" : fallback;
+        }
+
+        internal static string ResolveSavedType(DoorWindowScheduleItem item, string savedType)
+        {
+            var sourceType = InferTypeFromCode(item.Code, item.ElevationType);
+            if (sourceType.Contains("防火") && !sourceType.Contains("等级待确认")) return sourceType;
+            if (sourceType.Contains("防火门"))
+                return FireType("", (savedType ?? "").Contains("防火门") ? savedType : sourceType, "防火门");
+            if (sourceType.Contains("防火窗"))
+                return FireType("", (savedType ?? "").Contains("防火窗") ? savedType : sourceType, "防火窗");
+            return string.IsNullOrWhiteSpace(savedType) ? item.ElevationType : savedType;
         }
 
         public static void ApplyConstructionDefaults(DoorWindowScheduleItem item)
@@ -280,9 +294,9 @@ namespace BatchPdfPublisher.Services
             };
         }
 
-        private static string FireType(string code, string suffix)
+        private static string FireType(string code, string fallback, string suffix)
         {
-            var match = Regex.Match(code ?? string.Empty, "(甲|乙|丙)");
+            var match = Regex.Match(code + ((fallback ?? "").Contains(suffix) ? fallback : ""), "(甲|乙|丙)");
             return match.Success ? match.Groups[1].Value + "级" + suffix : suffix + "（等级待确认）";
         }
 

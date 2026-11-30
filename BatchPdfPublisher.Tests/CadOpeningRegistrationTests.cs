@@ -297,7 +297,10 @@ internal static class CadOpeningRegistrationTests
         duplicateCapture.Openings.Single().Code = "C01";
         rejectsPlacement(() => registry.SaveFloor(duplicateCapture));
         Check(CadFloorPlanRegistry.Load(workflowModelPath).BuildSchedule(workflowModel).Sum(x=>x.Quantity) == 5, "Rejected cross-floor duplicates preserve the saved table.");
-        var sillEdits = registry.BuildSchedule(workflowModel);
+        var sourceGroups = registry.ScheduleFloorGroups(workflowModel);
+        Check(sourceGroups.Count == 2 && sourceGroups.Any(group => group.SourceId == "1F" && group.Storeys.Count == 2),
+            "An independently registered floor must remain separate from a reused source.");
+        var sillEdits = registry.BuildScheduleForFloors(sourceGroups);
         var unknownSill = sillEdits.Single(x=>x.SillHeightSuppressed);
         BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.Apply(unknownSill);
         Check(unknownSill.SillHeightSuppressed, "Elevation suggestions must preserve unknown registered sill.");
@@ -305,6 +308,7 @@ internal static class CadOpeningRegistrationTests
         BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.Apply(zeroSill);
         Check(zeroSill.SillHeight == 0, "Elevation suggestions must preserve explicit registered zero.");
         unknownSill.Code = "立面显示编号"; unknownSill.SillHeight = 875; unknownSill.SillHeightSuppressed = false;
+        unknownSill.FloorQuantities.Single().FloorName = "标准层显示名称";
         registry.UpdateScheduleSills(workflowModel,sillEdits);
         var reloadedSills = CadFloorPlanRegistry.Load(workflowModelPath).BuildSchedule(workflowModel);
         Check(reloadedSills.Single(x=>x.Quantity==4).SillHeight == 875 && reloadedSills.Single(x=>x.Quantity==4).Code == "C01", "MCLM sill edits return to source floor records without replacing CAD codes.");

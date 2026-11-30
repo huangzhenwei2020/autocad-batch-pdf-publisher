@@ -58,6 +58,8 @@ namespace BatchPdfPublisher.Models
         public string Adapter { get; set; }
         public string Diagnostic { get; set; }
         public long CadRegistrationVersion { get; set; }
+        internal bool UsedCadRegistrationReference { get; set; }
+        internal IReadOnlyDictionary<string, string> CadRegistrationLabels { get; set; }
         public bool HasExtents { get; set; }
         public Point3d MinPoint { get; set; }
         public Point3d MaxPoint { get; set; }
@@ -70,6 +72,8 @@ namespace BatchPdfPublisher.Models
     public sealed class DoorWindowFloorColumn
     {
         public string FloorName { get; set; }
+        public string CadRegistrationStoreyId { get; set; }
+        public string[] CadRegistrationFloorNames { get; set; }
         public int ColumnIndex { get; set; }
         public int FloorCount { get; set; } = 1;
     }
@@ -120,6 +124,8 @@ namespace BatchPdfPublisher.Models
     {
         public string ProjectName { get; set; }
         public bool FloorStatistics { get; set; }
+        public bool FloorSourcesCleared { get; set; }
+        public bool BaseSourceWasLayered { get; set; }
         public string BaseSourceHandle { get; set; }
         public List<DoorWindowScheduleItem> BaseItems { get; set; } = new List<DoorWindowScheduleItem>();
         public List<DoorWindowFloorSourcePreference> FloorSources { get; set; } = new List<DoorWindowFloorSourcePreference>();
@@ -130,6 +136,11 @@ namespace BatchPdfPublisher.Models
         public string FloorName { get; set; }
         public int FloorCount { get; set; } = 1;
         public string SourceHandle { get; set; }
+        public string SourceColumnName { get; set; }
+        public string SourceLabel { get; set; }
+        public string CadRegistrationStoreyId { get; set; }
+        public string CadRegistrationNameOverride { get; set; }
+        public int? CadRegistrationCountOverride { get; set; }
         public List<DoorWindowScheduleItem> Items { get; set; } = new List<DoorWindowScheduleItem>();
     }
 

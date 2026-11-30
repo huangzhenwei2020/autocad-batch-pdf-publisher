@@ -98,6 +98,19 @@ namespace BatchPdfPublisher.Services
             return output.Count > 0;
         }
 
+        internal static List<DoorWindowScheduleItem> ReadNativeFloorReference(Table table)
+        {
+            if (table.Rows.Count < 3 || table.Columns.Count < 5 || table.Rows.Count > 1000
+                || Clean(table.Cells[0, 0].TextString) != "门窗表") return null;
+            if (!TryReadNativeTable(table, out var raw)) return null;
+            var columns = DetectFloorColumns(raw);
+            if (columns.Count == 0) return null;
+            var parsed = ParseRows(raw);
+            var rows = Consolidate(parsed);
+            ApplyFloorQuantities(rows, parsed, raw, columns);
+            return rows.Count > 0 ? rows : null;
+        }
+
         private static bool TryReadComGrid(DBObject source, out List<List<string>> rows)
         {
             rows = null;
@@ -226,7 +239,8 @@ namespace BatchPdfPublisher.Services
                 var size = FindColumn(candidate, SizeHeaders);
                 var width = FindColumn(candidate, WidthHeaders);
                 var height = FindColumn(candidate, HeightHeaders);
-                if (code >= 0 && (size >= 0 || (width >= 0 && height >= 0)))
+                if ((size >= 0 || (width >= 0 && height >= 0))
+                    && (code >= 0 || FindColumn(candidate, CategoryHeaders) >= 0 || FindColumn(candidate, QuantityHeaders) >= 0))
                 {
                     headerIndex = row; codeColumn = code; sizeColumn = size; widthColumn = width; heightColumn = height;
                     quantityColumn = FindColumn(candidate, QuantityHeaders); categoryColumn = FindColumn(candidate, CategoryHeaders); noteColumn = FindColumn(candidate, NoteHeaders);
@@ -251,6 +265,8 @@ namespace BatchPdfPublisher.Services
             {
                 var cells = rows[row];
                 var joined = string.Join("", cells.Select(Clean));
+                if (Regex.IsMatch(Cell(cells, 0), "^(?:合计|总计|小计|说明|备注)(?:$|[：:])")
+                    || Regex.IsMatch(Cell(cells, codeColumn), "^(?:合计|总计|小计|说明|备注)(?:$|[：:])")) continue;
                 var compactCategory = cells.Select(Clean).FirstOrDefault(IsCategoryText);
                 if (!string.IsNullOrWhiteSpace(compactCategory)) carriedCategory = compactCategory;
                 double width = 0, height = 0;
@@ -272,12 +288,23 @@ namespace BatchPdfPublisher.Services
                 double ignoredWidth, ignoredHeight; var codeIsSize = ParseCombinedSize(code, out ignoredWidth, out ignoredHeight);
                 if (sizeCellIndex >= 0 && (sizeCellIndex != sizeColumn || string.IsNullOrWhiteSpace(code) || codeIsSize))
                     code = InferCompactCode(cells.Take(sizeCellIndex));
-                if (string.IsNullOrWhiteSpace(code) || Regex.IsMatch(code, "合计|总计|说明|备注")) continue;
                 var category = Cell(cells, categoryColumn);
                 if (!IsCategoryText(category)) category = !string.IsNullOrWhiteSpace(compactCategory) ? compactCategory : carriedCategory;
+                if (IsCategoryText(code) || codeIsSize && sizeCellIndex < 0) code = "";
+                var automatic = !BuildingModel.CadOpeningDefaults.HasCode(code);
+                if (automatic && (width <= 0 || height <= 0)) continue;
                 var quantity = ParseNumber(Cell(cells, quantityColumn));
-                if (sizeCellIndex >= 0 && (quantity <= 0 || quantityColumn <= sizeCellIndex))
+                if (sizeCellIndex >= 0 && (string.IsNullOrWhiteSpace(Cell(cells, quantityColumn)) || quantityColumn <= sizeCellIndex))
                     for (var index = sizeCellIndex + 1; index < cells.Count; index++) { quantity = ParseNumber(cells[index]); if (quantity > 0) break; }
+                var type = InferType(code, category);
+                if (automatic)
+                {
+                    var prefix = type.Contains("防火门") ? "FM" : type.Contains("防火窗") ? "FC" : type == "门联窗" ? "MLC"
+                        : type == "推拉门" ? "TLM" : type == "人防门" ? "RFM" : type.Contains("门") ? "M"
+                        : type.Contains("窗") ? "C" : "DK";
+                    if ((prefix == "FM" || prefix == "FC") && Regex.IsMatch(type, "^[甲乙丙]级")) prefix += type[0];
+                    code = BuildingModel.CadOpeningDefaults.SizeCode(prefix, width, height);
+                }
                 var item = new DoorWindowScheduleItem
                 {
                     Selected = true,
@@ -286,9 +313,10 @@ namespace BatchPdfPublisher.Services
                     SourceCategory = category,
                     Width = width,
                     Height = height,
-                    Quantity = Math.Max(1, (int)Math.Round(quantity)),
-                    SourceNote = Cell(cells, noteColumn),
-                    ElevationType = InferType(code, category),
+                    Quantity = quantityColumn >= 0 && Regex.IsMatch(Cell(cells, quantityColumn), @"^0+(?:\.0+)?$")
+                        ? 0 : Math.Max(1, (int)Math.Round(quantity)),
+                    SourceNote = automatic ? (Cell(cells, noteColumn) + "；按洞口尺寸自动编号").TrimStart('；') : Cell(cells, noteColumn),
+                    ElevationType = type,
                     DivisionPreset = "未设置",
                     OpeningMode = "未设置",
                     InstallationGap = 20d,
@@ -330,7 +358,7 @@ namespace BatchPdfPublisher.Services
                 int first, last;
                 if (int.TryParse(match.Groups[1].Value, out first) && int.TryParse(match.Groups[2].Value, out last)) { count = Math.Abs(last - first) + 1; return true; }
             }
-            if (Regex.IsMatch(value, @"^\s*(?:\d+\s*层|顶层|首层|屋面层|标准层)\s*$", RegexOptions.IgnoreCase)) return true;
+            if (Regex.IsMatch(value, @"^\s*(?:\d+\s*层|顶层|屋顶层|首层|屋面层|标准层)\s*$", RegexOptions.IgnoreCase)) return true;
             return false;
         }
 
@@ -386,7 +414,7 @@ namespace BatchPdfPublisher.Services
             foreach (var group in items.GroupBy(x => (x.Code ?? string.Empty).Trim().ToUpperInvariant() + "|" + x.Width.ToString("0.###", CultureInfo.InvariantCulture) + "|" + x.Height.ToString("0.###", CultureInfo.InvariantCulture)))
             {
                 var first = group.First();
-                first.Quantity = group.Sum(x => Math.Max(1, x.Quantity));
+                first.Quantity = group.Sum(x => Math.Max(0, x.Quantity));
                 first.SourceNote = string.Join("；", group.Select(x => x.SourceNote).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct());
                 first.Sequence = output.Count + 1;
                 output.Add(first);
@@ -432,7 +460,8 @@ namespace BatchPdfPublisher.Services
 
         private static string InferType(string code, string category)
         {
-            var inferred = DoorWindowElevationSuggestionService.InferTypeFromCode(code, null);
+            var inferred = DoorWindowElevationSuggestionService.InferTypeFromCode(code,
+                (category ?? "").Contains("防火") ? category : null);
             if (inferred != "待确认") return inferred;
             var value = (category ?? string.Empty).ToUpperInvariant();
             if (value.Contains("门联窗")) return "门联窗";
@@ -449,7 +478,7 @@ namespace BatchPdfPublisher.Services
         private static bool IsCategoryText(string value)
         {
             var text = Clean(value);
-            return text.Contains("普通门") || text.Contains("推拉门") || text.Contains("普通窗") || text.Contains("防火门") || text.Contains("防火窗") || text.Contains("门联窗") || text.Contains("凸窗") || text.Contains("百叶");
+            return text == "门" || text == "窗" || text == "高窗" || text == "人防门" || text.Contains("普通门") || text.Contains("推拉门") || text.Contains("普通窗") || text.Contains("防火门") || text.Contains("防火窗") || text.Contains("门联窗") || text.Contains("凸窗") || text.Contains("百叶");
         }
 
         private static string InferCompactCode(IEnumerable<string> prefixCells)

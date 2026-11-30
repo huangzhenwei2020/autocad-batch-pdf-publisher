@@ -1,32 +1,37 @@
 using System;
-using System.Drawing;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using static BatchPdfPublisher.Views.DoorWindowWpfUi;
 
 namespace BatchPdfPublisher.Views
 {
-    internal sealed class DoorWindowElevationProgressForm : DpiAwareForm
+    internal sealed class DoorWindowElevationProgressForm : Window
     {
-        private readonly ProgressBar _progress = new ProgressBar { Dock = DockStyle.Top, Height = 22, Minimum = 0 };
-        private readonly Label _label = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
-        private readonly Label _count = new Label { Dock = DockStyle.Right, Width = 84, TextAlign = ContentAlignment.MiddleRight };
+        private readonly ProgressBar _progress = new ProgressBar { Height = 12, Minimum = 0, Margin = new Thickness(0, 10, 0, 0) };
+        private readonly TextBlock _message = Text("");
 
-        public DoorWindowElevationProgressForm(int total)
+        internal DoorWindowElevationProgressForm(int total)
         {
-            Text = "正在插入门窗立面"; StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedDialog;
-            ControlBox = false; ShowInTaskbar = false; TopMost = true; Width = 500; Height = 122; Font = new Font("Microsoft YaHei UI", 9F);
-            _progress.Maximum = Math.Max(1, total);
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), RowCount = 2, ColumnCount = 1 };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            var labels = new Panel { Dock = DockStyle.Fill }; labels.Controls.Add(_label); labels.Controls.Add(_count); root.Controls.Add(labels, 0, 0); root.Controls.Add(_progress, 0, 1); Controls.Add(root);
-            Report(0, total, "等待指定插入点…");
+            Setup(this, "生成门窗立面", 420, 145, 320, 130);
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            var panel = new StackPanel { Margin = new Thickness(16) };
+            panel.Children.Add(_message); panel.Children.Add(_progress); Content = panel;
+            Report(0, total, "等待指定插入点");
         }
 
-        public void Report(int completed, int total, string code)
+        internal void Report(int completed, int total, string code)
         {
-            if (InvokeRequired) { BeginInvoke(new Action<int, int, string>(Report), completed, total, code); return; }
-            _progress.Maximum = Math.Max(1, total); _progress.Value = Math.Max(0, Math.Min(_progress.Maximum, completed));
-            _label.Text = completed <= 0 ? code : "正在生成：" + (string.IsNullOrWhiteSpace(code) ? "未编号" : code);
-            _count.Text = Math.Max(0, completed) + " / " + Math.Max(0, total); Refresh(); Application.DoEvents();
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => Report(completed, total, code)));
+                return;
+            }
+            _progress.Maximum = Math.Max(1, total);
+            _progress.Value = Math.Max(0, Math.Min(total, completed));
+            _message.Text = (completed <= 0 ? code : "正在生成 " + (code ?? "未编号")) + "  ·  " + completed + " / " + total;
+            if (IsVisible) Dispatcher.Invoke(DispatcherPriority.Render, new Action(() => { }));
         }
     }
 }

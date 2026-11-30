@@ -128,20 +128,8 @@ namespace BatchPdfPublisher.BuildingModel
         public bool MoveDivider(bool vertical,double coordinate,double target,out string error,double? along=null,double snapStep=0)
         {
             error=null;
-            if(!Finite(coordinate)||!Finite(target)||coordinate<=.05 || coordinate>=(vertical ? Width : Height)-.05){error="外边框已固定，请调整内部中梃。";return false;}
-            var segments=Cells.Where(c=>vertical ? Math.Abs(c.Left-coordinate)<.05 || Math.Abs(c.Right-coordinate)<.05 : Math.Abs(c.Bottom-coordinate)<.05 || Math.Abs(c.Top-coordinate)<.05)
-                .Select(c=>Tuple.Create(vertical ? c.Bottom : c.Left,vertical ? c.Top : c.Right)).ToList();
-            var seed=segments.FirstOrDefault(s=>!along.HasValue || along.Value>=s.Item1-.05 && along.Value<=s.Item2+.05);
-            if(seed==null){error="此处没有可调整的内部中梃。";return false;}
-            var start=seed.Item1;var end=seed.Item2;var changed=true;
-            while(changed){changed=false;foreach(var s in segments)if(s.Item2>=start-.05 && s.Item1<=end+.05){var a=Math.Min(start,s.Item1);var b=Math.Max(end,s.Item2);if(a!=start||b!=end){start=a;end=b;changed=true;}}}
-            var connected=Cells.Where(c=>vertical ? c.Top>start+.05 && c.Bottom<end-.05 : c.Right>start+.05 && c.Left<end-.05).ToArray();
-            var before=connected.Where(c=>Math.Abs((vertical ? c.Right : c.Top)-coordinate)<.05).ToArray();
-            var after=connected.Where(c=>Math.Abs((vertical ? c.Left : c.Bottom)-coordinate)<.05).ToArray();
-            if(before.Length==0 || after.Length==0){error="外边框或开口边缘不能作为内部中梃移动。";return false;}
-            var lower=before.Max(c=>vertical ? c.Left : c.Bottom)+50;
-            var upper=after.Min(c=>vertical ? c.Right : c.Top)-50;
-            if(lower>upper){error="相邻分格须至少保留 50 mm。";return false;}
+            if(!Finite(target)){error="外边框已固定，请调整内部中梃。";return false;}
+            if(!TryGetDividerTravel(vertical,coordinate,along,out var start,out var end,out var lower,out var upper,out error))return false;
             if(snapStep>0){var snappedLower=Math.Ceiling(lower/snapStep)*snapStep;var snappedUpper=Math.Floor(upper/snapStep)*snapStep;
                 target=Math.Round(target/snapStep,MidpointRounding.AwayFromZero)*snapStep;
                 if(snappedLower<=snappedUpper){lower=snappedLower;upper=snappedUpper;}}
@@ -156,6 +144,30 @@ namespace BatchPdfPublisher.BuildingModel
                     if(Math.Abs(c.Top-coordinate)<.05)c.Top=target;
                 }
             },out error);
+        }
+
+        internal bool TryGetDividerTravel(bool vertical, double coordinate, double? along,
+            out double start, out double end, out double lower, out double upper, out string error)
+        {
+            start = end = lower = upper = 0;
+            error = null;
+            if(!Finite(coordinate)||coordinate<=.05 || coordinate>=(vertical ? Width : Height)-.05){error="外边框已固定，请调整内部中梃。";return false;}
+            var segments=Cells.Where(c=>vertical ? Math.Abs(c.Left-coordinate)<.05 || Math.Abs(c.Right-coordinate)<.05 : Math.Abs(c.Bottom-coordinate)<.05 || Math.Abs(c.Top-coordinate)<.05)
+                .Select(c=>Tuple.Create(vertical ? c.Bottom : c.Left,vertical ? c.Top : c.Right)).ToList();
+            var seed=segments.FirstOrDefault(s=>!along.HasValue || along.Value>=s.Item1-.05 && along.Value<=s.Item2+.05);
+            if(seed==null){error="此处没有可调整的内部中梃。";return false;}
+            var spanStart=seed.Item1;var spanEnd=seed.Item2;var changed=true;
+            while(changed){changed=false;foreach(var s in segments)if(s.Item2>=spanStart-.05 && s.Item1<=spanEnd+.05){var a=Math.Min(spanStart,s.Item1);var b=Math.Max(spanEnd,s.Item2);if(a!=spanStart||b!=spanEnd){spanStart=a;spanEnd=b;changed=true;}}}
+            var connected=Cells.Where(c=>vertical ? c.Top>spanStart+.05 && c.Bottom<spanEnd-.05 : c.Right>spanStart+.05 && c.Left<spanEnd-.05).ToArray();
+            var before=connected.Where(c=>Math.Abs((vertical ? c.Right : c.Top)-coordinate)<.05).ToArray();
+            var after=connected.Where(c=>Math.Abs((vertical ? c.Left : c.Bottom)-coordinate)<.05).ToArray();
+            if(before.Length==0 || after.Length==0){error="外边框或开口边缘不能作为内部中梃移动。";return false;}
+            start = spanStart;
+            end = spanEnd;
+            lower=before.Max(c=>vertical ? c.Left : c.Bottom)+50;
+            upper=after.Min(c=>vertical ? c.Right : c.Top)-50;
+            if(lower>upper){error="相邻分格须至少保留 50 mm。";return false;}
+            return true;
         }
         private static bool Finite(double value)=>!double.IsNaN(value)&&!double.IsInfinity(value);
     }

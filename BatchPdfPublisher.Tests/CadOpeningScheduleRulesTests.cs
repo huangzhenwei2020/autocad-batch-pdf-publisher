@@ -26,6 +26,14 @@ internal static class CadOpeningScheduleRulesTests
         Check(items.All(i=>codes[i]==reversed[i]),"Naming must be stable across floor ordering.");
         Check(CadOpeningDefaults.Code(new CadFloorOpeningItem { Kind="门",Width=1500,Height=2200 })=="M1522","Requested compact door code.");
         Check(CadOpeningDefaults.AlphabeticSuffix(26)=="AA","More than 26 variants need alphabetic continuation.");
+        Check(CadOpeningDefaults.ReadDisplayCode(" ＦＭ－乙１ ") == "FM-乙1"
+            && CadOpeningDefaults.ReadDisplayCode("—") == null
+            && CadOpeningDefaults.ReadDisplayCode("乙级防火门") == null,
+            "Accept graded drawing labels without treating missing codes or descriptions as identifiers.");
+        Check(BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FM乙1", "普通门") == "乙级防火门"
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FHM甲1", null) == "甲级防火门"
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FM0922", "普通门") == "防火门（等级待确认）",
+            "Recognize fire door numbers without inferring an absent fire rating.");
 
         var folder=Path.GetFullPath(".artifacts/cad-floor-workflow-20261001/table-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
         var path=Path.Combine(folder,"model.json");
@@ -38,6 +46,29 @@ internal static class CadOpeningScheduleRulesTests
             new CadFloorOpeningItem { SourceHandle="A2",Code="C01",Width=1200,Height=1500 } } };
         var registry=new CadFloorPlanRegistry { ModelPath=path };registry.SaveFloor(capture);
         var before=File.ReadAllText(CadFloorPlanRegistry.FilePath(path));
+        var scheduleRegistry = registry.Clone();
+        for (var index = 0; index < 3; index++)
+            scheduleRegistry.Floors[0].Openings.Add(new CadFloorOpeningItem { SourceHandle = "B" + index, Kind = "窗", Width = 1000, Height = 2200 });
+        scheduleRegistry.Floors[0].Openings.Add(new CadFloorOpeningItem { SourceHandle = "C0", Kind = "窗", Width = 1100, Height = 2100 });
+        BatchPdfPublisher.Models.DoorWindowScheduleItem Reference(string code, int width, int height, int count, string type)
+        {
+            var item = new BatchPdfPublisher.Models.DoorWindowScheduleItem { Code = code, Width = width, Height = height, ElevationType = type };
+            item.FloorQuantities.Add(new BatchPdfPublisher.Models.DoorWindowFloorQuantity { FloorName = "一层", FloorCount = 1, PerFloorQuantity = count });
+            return item;
+        }
+        var reference = new[] { Reference("C01", 900, 1500, 1, "普通窗"), Reference("C01", 1200, 1500, 1, "普通窗"),
+            Reference("FHM甲1", 1000, 2200, 2, "甲级防火门"), Reference("FM乙1", 1000, 2200, 1, "乙级防火门") };
+        var groups = scheduleRegistry.ScheduleFloorGroups(model);
+        var reconciled = scheduleRegistry.ReconcileScheduleWithTable(groups, null, reference);
+        Check(reconciled != null && reconciled.Sum(item => item.Quantity) == 6
+            && reconciled.Any(item => item.Code == "FHM甲1" && item.Quantity == 2 && item.CadRegistrationCode == null)
+            && reconciled.Any(item => item.Code == "FM乙1" && item.Quantity == 1)
+            && reconciled.Any(item => item.Code == "C1121" && item.Quantity == 1),
+            "A verified table restores aggregate labels without losing other unnamed openings or assigning handles.");
+        reference[2].FloorQuantities[0].PerFloorQuantity = 1;
+        Check(scheduleRegistry.ReconcileScheduleWithTable(groups, null, reference) == null,
+            "Reject a reference when its deficit cannot account for all unnamed openings of that size.");
+        Check(File.ReadAllText(CadFloorPlanRegistry.FilePath(path)) == before, "Schedule reconciliation must never write the registration.");
         var rows=registry.OpeningRows(model);
         Check(rows.Select(r=>r.Code).OrderBy(c=>c).SequenceEqual(new[] { "C01A","C01B" }),"Table and schedule must share size suffixes.");
         rows[0].Code="M01";rows[0].Width=1500;rows[0].Height=2200;

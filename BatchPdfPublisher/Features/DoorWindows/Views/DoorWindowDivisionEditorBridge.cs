@@ -35,10 +35,7 @@ namespace BatchPdfPublisher.Views
                 outerFrameWidth, hasMullion, mullionWidth, doorFrameType,
                 doorFrameWidth, material);
 
-            using (var dialog = new CustomDoorWindowDivisionForm(item))
-            {
-                if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return null;
-            }
+            if (!DoorWindowDivisionWindow.Edit(item)) return null;
 
             return BuildResult(item);
         }
