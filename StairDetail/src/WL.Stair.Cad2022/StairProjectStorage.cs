@@ -11,6 +11,14 @@ namespace WL.Stair.Cad2022
     {
         private static readonly object FileSync = new object();
         private readonly JsonDataSerializer _serializer = new JsonDataSerializer();
+        private readonly string _activeProjectName;
+        private readonly string _dataRoot;
+
+        public StairProjectStorage(string activeProjectName = null, string dataRoot = null)
+        {
+            _activeProjectName = activeProjectName;
+            _dataRoot = dataRoot;
+        }
 
         public string FilePath
         {
@@ -23,7 +31,7 @@ namespace WL.Stair.Cad2022
 
         public string ActiveProjectName
         {
-            get { return TryGetActiveProjectName() ?? "默认项目"; }
+            get { return _activeProjectName ?? TryGetActiveProjectName() ?? "默认项目"; }
         }
 
         private string LastLayoutFramePath
@@ -65,7 +73,7 @@ namespace WL.Stair.Cad2022
                         && Directory.GetFiles(projectRoot, "最近使用方案.json",
                             SearchOption.AllDirectories).Length > 0;
                     var legacyPath = hasMigratedProject ? null
-                        : new[] { LegacyPortableFilePath, LegacyFilePath }
+                        : new[] { LegacyPortableFilePath, _dataRoot == null ? LegacyFilePath : null }
                             .FirstOrDefault(path => !string.Equals(FilePath, path,
                                 StringComparison.OrdinalIgnoreCase) && File.Exists(path));
                     if (!string.IsNullOrWhiteSpace(legacyPath))
@@ -167,25 +175,25 @@ namespace WL.Stair.Cad2022
                 if (File.Exists(path)) File.Delete(path);
         }
 
-        private static string PortableRoot
+        private string PortableRoot
         {
             get
             {
-                return Path.Combine(WanluoDataPaths.Root, "楼梯大样");
+                return Path.Combine(_dataRoot ?? WanluoDataPaths.Root, "楼梯大样");
             }
         }
 
-        private static string LegacyPortableFilePath
+        private string LegacyPortableFilePath
         {
             get { return Path.Combine(PortableRoot, "最近使用方案.json"); }
         }
 
-        private static string SchemeDirectory
+        private string SchemeDirectory
         {
             get { return Path.Combine(PortableRoot, "方案库"); }
         }
 
-        private static string SchemePath(string name)
+        private string SchemePath(string name)
         {
             return Path.Combine(SchemeDirectory, name + ".json");
         }

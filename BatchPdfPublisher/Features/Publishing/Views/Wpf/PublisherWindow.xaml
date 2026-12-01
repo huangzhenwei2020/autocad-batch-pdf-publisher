@@ -63,6 +63,8 @@
                                 <ContextMenu>
                                     <MenuItem Header="移除文件" local:BppIcons.Kind="Remove" Click="RemoveCad_Click" />
                                     <MenuItem Header="全部保存" local:BppIcons.Kind="SaveAll" Click="SaveAll_Click" />
+                                    <MenuItem x:Name="PackageCheckedDrawingsMenu" Header="打包勾选图纸…" local:BppIcons.Kind="Folder" Click="PackageCheckedDrawings_Click"
+                                              ToolTip="将勾选的 CAD 文件按磁盘上已保存的版本打包成 ZIP" />
                                     <Separator />
                                     <MenuItem Header="扫描当前" local:BppIcons.Kind="Refresh" Click="Scan_Click" />
                                     <MenuItem Header="扫描所选" local:BppIcons.Kind="Select" Click="ScanChecked_Click" />
@@ -105,7 +107,7 @@
                                         <DataTemplate>
                                             <StackPanel Margin="0,4">
                                                 <DockPanel>
-                                                    <CheckBox DockPanel.Dock="Left" IsChecked="{Binding IsSelected}" Click="CadFileChecked_Click" ToolTip="勾选后参与“扫描所选”" Margin="2,0,8,0" />
+                                                    <CheckBox DockPanel.Dock="Left" IsChecked="{Binding IsSelected}" Click="CadFileChecked_Click" ToolTip="勾选后参与扫描所选和打包图纸" Margin="2,0,8,0" />
                                                     <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}" FontWeight="SemiBold" />
                                                 </DockPanel>
                                                 <ItemsControl ItemsSource="{Binding Groups}" Margin="20,5,0,0">

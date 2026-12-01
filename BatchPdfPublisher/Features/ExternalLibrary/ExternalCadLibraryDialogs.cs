@@ -28,12 +28,15 @@ namespace BatchPdfPublisher.Views
             internal ObjectId Id;
             internal bool Current;
             public string Name { get; set; }
+            internal string Key => Current ? "current" : Id.IsNull ? "original" : "name:" + Name;
         }
 
-        private readonly CheckBox _group = new CheckBox { Content = "散图元组块", ToolTip = "已有图块按原结构插入。混合图形只把散图元组成一个新块。" };
+        private readonly CheckBox _group = new CheckBox { Content = "散图元组块",
+            ToolTip = "勾选时将散图元包成块，已有块按原结构插入。未勾选时，限制变换的代理对象可按 DWG 保存的图形转为散图元。" };
         private readonly ComboBox _layer = new ComboBox { DisplayMemberPath = nameof(LayerChoice.Name) };
+        private string _layerKey;
 
-        internal ExternalCadInsertControls(Database db, ExternalCadInsertControls defaults = null)
+        internal ExternalCadInsertControls(Database db, ExternalCadLibraryPreferences.InsertState defaults = null)
         {
             var layers = new List<LayerChoice> { new LayerChoice { Name = "保留原图层" }, new LayerChoice { Name = "当前图层", Current = true } };
             using (var tr = db.TransactionManager.StartOpenCloseTransaction())
@@ -44,21 +47,28 @@ namespace BatchPdfPublisher.Views
                     .Select(layer => new LayerChoice { Id = layer.ObjectId, Name = layer.Name }));
             }
             _layer.ItemsSource = layers;
-            var saved = defaults?._layer.SelectedItem as LayerChoice;
-            _layer.SelectedItem = layers.FirstOrDefault(layer => saved != null && layer.Id == saved.Id && layer.Current == saved.Current) ?? layers[0];
-            _group.IsChecked = defaults?._group.IsChecked ?? false;
+            _layerKey = defaults?.Layer ?? "original";
+            _layer.SelectedItem = layers.FirstOrDefault(layer => StringComparer.OrdinalIgnoreCase.Equals(layer.Key, _layerKey)) ?? layers[0];
+            _layer.SelectionChanged += (sender, args) => { if (_layer.SelectedItem is LayerChoice selected) _layerKey = selected.Key; };
+            _group.IsChecked = defaults?.Group ?? false;
             Children.Add(Field("插入图层", _layer));
             Children.Add(_group);
         }
 
         internal void SetCanGroup(bool canGroup) => _group.IsEnabled = canGroup;
 
+        internal void Snapshot(ExternalCadLibraryPreferences.InsertState state)
+        {
+            state.Layer = _layerKey;
+            state.Group = _group.IsChecked == true;
+        }
+
         internal void ApplyTo(ExternalCadSheet sheet)
         {
             var layer = (LayerChoice)_layer.SelectedItem;
             sheet.InsertionLayer = layer.Id;
             sheet.UseCurrentLayer = layer.Current;
-            sheet.GroupLooseGeometry = _group.IsEnabled && _group.IsChecked == true;
+            sheet.GroupLooseGeometry = _group.IsChecked == true;
         }
     }
 
@@ -184,7 +194,7 @@ namespace BatchPdfPublisher.Views
         internal ExternalCadCaptureForm() => InitializeComponent();
     }
 
-    internal sealed class ExternalCadBatchWindow
+    internal sealed partial class ExternalCadBatchWindow
     {
         private readonly Document _document;
         private readonly Window _window;
@@ -209,6 +219,11 @@ namespace BatchPdfPublisher.Views
         private readonly TextBox _start = new TextBox { Text = "1" };
         private readonly TextBlock _label = Label("");
         private readonly TextBlock _pageText = Label("");
+        private readonly TextBlock _previewIssue = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush("#FFE0A3") };
+        private Border _previewNotice;
+        private Button _fitScale;
+        private string _previewError;
+        private ExternalCadSheet _previewPlan;
         private Button _place, _previous, _next;
         private int _page;
         private Point _dragOrigin;
@@ -220,12 +235,18 @@ namespace BatchPdfPublisher.Views
         internal ExternalCadSheet Plan { get; private set; }
         internal List<DetailPreviewPrimitive> FramePreview { get; private set; } = new List<DetailPreviewPrimitive>();
 
-        internal ExternalCadBatchWindow(Document document, IEnumerable<ExternalCadAsset> assets, bool title, bool number,
-            ExternalCadInsertControls defaults)
+        internal ExternalCadBatchWindow(Document document, IEnumerable<ExternalCadAsset> assets, bool title, bool number, string scale,
+            ExternalCadInsertControls defaults, ExternalCadLibraryPreferences preferences)
         {
             _document = document;
-            _insertion = new ExternalCadInsertControls(document.Database, defaults);
+            _preferences = preferences;
+            var insert = new ExternalCadLibraryPreferences.InsertState();
+            defaults.Snapshot(insert);
+            _insertion = new ExternalCadInsertControls(document.Database, preferences.Batch ?? insert);
             _assets = assets.ToList();
+            var order = preferences.Batch?.Order;
+            if (order != null && new HashSet<string>(order, StringComparer.OrdinalIgnoreCase).SetEquals(_assets.Select(asset => asset.Path)))
+                _assets = ExternalCadLibraryPreferences.ApplyOrder(_assets, order, asset => asset.Path);
             _frames = new PublishPlanStore().LoadInsertionFrames().Where(frame => frame != null).ToList();
             _title.IsChecked = title; _number.IsChecked = number; _include.IsChecked = _frames.Count > 0;
             _window = BppDialog.Create("批量插入与排版", 1250, 770);
@@ -268,9 +289,25 @@ namespace BatchPdfPublisher.Views
             HookDrag();
 
             var center = new DockPanel();
-            var previewHeader = SectionHeading("排版预览");
-            previewHeader.Margin = new Thickness(12, 12, 12, 10);
+            var previewHeader = new DockPanel { Margin = new Thickness(12, 12, 12, 10) };
+            previewHeader.Children.Add(MakeButton("适合图框", () => _preview.ResetView(), Dock.Right));
+            var previewTitle = new StackPanel();
+            previewTitle.Children.Add(SectionHeading("排版预览"));
+            previewTitle.Children.Add(MutedText("滚轮缩放 · 中键平移 · 拖动排序，悬停翻页可跨页"));
+            previewHeader.Children.Add(previewTitle);
             center.Children.Add(Docked(previewHeader, Dock.Top));
+            var notice = new DockPanel();
+            _fitScale = MakeButton("", () =>
+            {
+                if (_previewPlan?.RequiredScale is int suggested) _scale.Text = "1:" + suggested;
+            }, Dock.Right);
+            _fitScale.ToolTip = "使用当前图框、留白和标注下可容纳每个图形的最小比例分母";
+            notice.Children.Add(_fitScale);
+            notice.Children.Add(_previewIssue);
+            _previewNotice = new Border { Child = notice, Margin = new Thickness(10, 0, 10, 8),
+                Padding = new Thickness(9, 6, 9, 6), Background = Brush("#392C1D"), CornerRadius = new CornerRadius(4),
+                Visibility = Visibility.Collapsed };
+            center.Children.Add(Docked(_previewNotice, Dock.Top));
             var nav = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             nav.Children.Add(_previous = MakeButton("上一张", () => { _page--; PreviewPage(); }));
             _pageText.Margin = new Thickness(8, 0, 8, 0);
@@ -278,7 +315,7 @@ namespace BatchPdfPublisher.Views
             nav.Children.Add(_next = MakeButton("下一张", () => { _page++; PreviewPage(); }));
             center.Children.Add(Docked(PaneFooter(nav), Dock.Bottom));
             center.Children.Add(new Border { Margin = new Thickness(10, 0, 10, 10), BorderBrush = Brush("#2D4558"),
-                BorderThickness = new Thickness(1), Child = _preview });
+                BorderThickness = new Thickness(1), Child = PreviewSurface() });
             form.CenterPane.Content = center;
 
             var right = new StackPanel { Margin = new Thickness(13, 12, 13, 13) };
@@ -301,26 +338,28 @@ namespace BatchPdfPublisher.Views
             form.RightPane.Content = new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
-            _source.SelectionChanged += (s, e) => FramesChanged();
             _layoutTimer = new DispatcherTimer(DispatcherPriority.Background, _window.Dispatcher);
             _layoutTimer.Tick += (s, e) => Recompute();
             _window.Closed += (s, e) => _layoutTimer.Stop();
+            RestoreBatchPreferences(scale);
+            _source.SelectionChanged += (s, e) => FramesChanged();
             _frame.SelectionChanged += (s, e) => QueueLayout();
             foreach (var box in new[] { _include, _paginate, _title, _number })
             { box.Checked += (s, e) => QueueLayout(); box.Unchecked += (s, e) => QueueLayout(); }
             foreach (var field in new[] { _scale, _gap, _frameInset, _start }) field.TextChanged += (s, e) => QueueLayout();
             _items.ItemsSource = _assets.Select(asset => "⋮⋮  " + asset.Name).ToList();
-            FramesChanged();
+            FramesChanged(preferences.Batch?.Frame);
         }
 
         internal bool Show(Window owner) => BppDialog.Show(_window, owner) == true;
 
-        private void FramesChanged()
+        private void FramesChanged(string restore = null)
         {
             var frames = _frames.Where(frame => _source.SelectedIndex == 0
                 || frame.IsCompanyFrame == (_source.SelectedIndex == 1)).ToList();
             _frame.ItemsSource = frames;
-            _frame.SelectedIndex = frames.Count == 0 ? -1 : 0;
+            _frame.SelectedIndex = string.IsNullOrEmpty(restore) ? (frames.Count == 0 ? -1 : 0)
+                : frames.FindIndex(frame => StringComparer.OrdinalIgnoreCase.Equals(FrameKey(frame), restore));
             QueueLayout();
         }
 
@@ -339,6 +378,7 @@ namespace BatchPdfPublisher.Views
         {
             _layoutTimer.Stop();
             Plan = null;
+            _previewError = null;
             try
             {
                 if (!TryScale(_scale.Text, out var scale)) throw new InvalidOperationException("请输入有效打印比例。");
@@ -361,7 +401,7 @@ namespace BatchPdfPublisher.Views
                     _layoutTimer.Start();
                     return;
                 }
-                var plan = ExternalCadSheet.Arrange(_assets, frame, scale, gap, _paginate.IsChecked == true, _title.IsChecked == true,
+                var plan = ExternalCadSheet.ArrangePreview(_assets, frame, scale, gap, _paginate.IsChecked == true, _title.IsChecked == true,
                     _number.IsChecked == true, start, frameInset);
                 if (frame != _lastFrame)
                 {
@@ -370,23 +410,28 @@ namespace BatchPdfPublisher.Views
                 }
                 FramePreview = _unscaledFrame.Select(part => ExternalCadPreview.Transform(part,
                     point => new Point2d(point.X * scale, point.Y * scale))).ToList();
-                Plan = plan;
+                var firstOverflow = plan.Slots.FirstOrDefault(slot => slot.OverflowsFrame);
+                var alreadyShowingOverflow = _previewPlan?.Slots.Any(slot => slot.OverflowsFrame) == true;
+                _previewPlan = plan;
+                if (firstOverflow == null && !plan.RequiresPagination) Plan = plan;
                 _insertion.SetCanGroup(_assets.Any(asset => asset.LooseCount > 0));
                 if (_showAsset != null)
                 {
                     _page = plan.Slots[_assets.IndexOf(_showAsset)].Page;
                     _showAsset = null;
                 }
-                _label.Text = plan.Slots.Count + " 个对象" + (frame == null ? " · 不插入图框" : " · " + plan.PageCount + " 张图框");
+                else if (firstOverflow != null && !alreadyShowingOverflow) _page = firstOverflow.Page;
+                _label.Text = plan.Slots.Count + " 个对象" + (frame == null ? " · 不插入图框" : " · " + plan.PageCount + " 张图框")
+                    + (Plan == null ? " · 请先处理预览提示" : "");
             }
-            catch (Exception ex) { _label.Text = ex.Message; }
+            catch (Exception ex) { _previewPlan = null; _previewError = ex.Message; _label.Text = ex.Message; }
             var selected = _items.SelectedIndex;
-            _items.ItemsSource = _assets.Select((asset, index) =>
+            UpdateItemRows(_assets.Select((asset, index) =>
             {
-                var slot = Plan?.Slots[index];
-                return "⋮⋮  " + (slot == null ? "" : "第" + (slot.Page + 1) + "张  ") + (slot?.Number == null ? "" : slot.Number + "  ") + asset.Name;
-            }).ToList();
-            _items.SelectedIndex = selected;
+                var slot = _previewPlan?.Slots[index];
+                return "⋮⋮  " + (slot == null ? "" : "第" + (slot.Page + 1) + "张  ") + (slot?.Number == null ? "" : slot.Number + "  ")
+                    + asset.Name + (slot?.OverflowsFrame == true ? "（超出）" : "");
+            }).ToList(), selected);
             _place.IsEnabled = Plan != null;
             PreviewPage();
         }
@@ -398,27 +443,51 @@ namespace BatchPdfPublisher.Views
 
         private void PreviewPage()
         {
-            var count = Plan?.PageCount ?? 0;
+            var plan = _previewPlan;
+            var count = plan?.PageCount ?? 0;
             _page = Math.Max(0, Math.Min(_page, count - 1));
+            if (_previewPage != _page)
+            {
+                _previewPage = _page;
+                _preview.ResetView();
+            }
             _previous.IsEnabled = _page > 0;
             _next.IsEnabled = _page + 1 < count;
             _pageText.Text = count == 0 ? "无可用预览" : "第 " + (_page + 1) + " 张 / 共 " + count + " 张";
-            _preview.Parts = Plan == null ? null : ExternalCadPreview.Page(Plan, _page, FramePreview).ToList();
-            _preview.Extent = Plan == null ? Rect.Empty : new Rect(0, 0, Plan.PageWidth, Plan.PageHeight);
-            _preview.Range = Plan?.Frame == null ? Rect.Empty : new Rect(Plan.Left, Plan.Bottom, Plan.Right - Plan.Left, Plan.Top - Plan.Bottom);
+            _preview.Parts = plan == null ? null : ExternalCadPreview.Page(plan, _page, FramePreview).ToList();
+            _preview.Extent = plan == null ? Rect.Empty : new Rect(0, 0, plan.PageWidth, plan.PageHeight);
+            _preview.Range = plan?.Frame == null ? Rect.Empty : new Rect(plan.Left, plan.Bottom, plan.Right - plan.Left, plan.Top - plan.Bottom);
             _preview.InvalidateVisual();
+            _slotOverlay.InvalidateVisual();
+
+            var firstOverflow = plan?.Slots.FirstOrDefault(slot => slot.OverflowsFrame);
+            var currentOverflow = plan?.Slots.FirstOrDefault(slot => slot.OverflowsFrame && slot.Page == _page);
+            var message = _previewError;
+            if (currentOverflow != null)
+                message = "「" + currentOverflow.Asset.Name + "」超出图框的排版范围，红框显示它的占位。";
+            else if (firstOverflow != null)
+                message = "第 " + (firstOverflow.Page + 1) + " 张起有对象超出排版范围。";
+            if (firstOverflow != null && !plan.RequiredScale.HasValue)
+                message += " 请减小留白或换用更大的图框。";
+            if (plan?.RequiresPagination == true)
+                message = (message + " 请开启「超出时自动分页」后放置。").TrimStart();
+            _previewIssue.Text = message ?? "";
+            _previewNotice.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+            _fitScale.Visibility = plan?.RequiredScale.HasValue == true ? Visibility.Visible : Visibility.Collapsed;
+            _fitScale.Content = plan?.RequiredScale is int suggested ? "设为 1:" + suggested : "";
         }
 
         private void Move(int from, int to)
         {
             if (from < 0 || to < 0 || from >= _assets.Count || to >= _assets.Count || from == to) return;
-            var asset = _assets[from]; _assets.RemoveAt(from); _assets.Insert(to, asset);
+            var asset = _assets[from];
+            if (ExternalCadLibraryPreferences.MoveRelative(_assets, asset, _assets[to], from < to) < 0) return;
+            _orderChanged = true;
             var display = _items.ItemsSource.Cast<string>().ToList();
             var entry = display[from];
             display.RemoveAt(from);
             display.Insert(to, entry);
-            _items.ItemsSource = display;
-            _items.SelectedIndex = to;
+            UpdateItemRows(display, to);
             _items.ScrollIntoView(_items.SelectedItem);
             _showAsset = asset;
             QueueLayout();
@@ -438,12 +507,18 @@ namespace BatchPdfPublisher.Views
                     || (e.GetPosition(_items) - _dragOrigin).Length < SystemParameters.MinimumVerticalDragDistance) return;
                 var index = _dragIndex;
                 _dragIndex = -1;
-                DragDrop.DoDragDrop(_items, new DataObject("WanLuoExternalAssetIndex", index), DragDropEffects.Move);
+                DragDrop.DoDragDrop(_items, new DataObject(PreviewDragFormat, _assets[index]), DragDropEffects.Move);
             };
-            _items.DragOver += (s, e) => { e.Effects = e.Data.GetDataPresent("WanLuoExternalAssetIndex") ? DragDropEffects.Move : DragDropEffects.None; e.Handled = true; };
+            _items.DragOver += (s, e) =>
+            {
+                e.Effects = DraggedAsset(e.Data) != null && Hit(e.OriginalSource) >= 0 ? DragDropEffects.Move : DragDropEffects.None;
+                e.Handled = true;
+            };
             _items.Drop += (s, e) =>
             {
-                if (e.Data.GetData("WanLuoExternalAssetIndex") is int from) Move(from, Hit(e.OriginalSource));
+                var asset = DraggedAsset(e.Data);
+                if (asset != null) Move(_assets.IndexOf(asset), Hit(e.OriginalSource));
+                e.Handled = true;
             };
         }
     }
@@ -468,6 +543,9 @@ namespace BatchPdfPublisher.Views
         internal Point? SelectedOrigin, ReferenceOrigin;
         internal string Error;
         private Matrix? _previewTransform;
+        private double _zoom = 1;
+        private Vector _pan;
+        internal event Action ProjectionChanged;
 
         static ExternalCadView() { Canvas.Freeze(); }
 
@@ -485,7 +563,8 @@ namespace BatchPdfPublisher.Views
                 return;
             }
             _previewTransform = DrawPreview(context, size, Parts, Extent, Range, ShowOrigin, Error,
-                VisualTreeHelper.GetDpi(this).PixelsPerDip, origin: SelectedOrigin, reference: ReferenceOrigin);
+                VisualTreeHelper.GetDpi(this).PixelsPerDip, origin: SelectedOrigin, reference: ReferenceOrigin, zoom: _zoom, pan: _pan);
+            ProjectionChanged?.Invoke();
         }
 
         internal bool TryPickPoint(Point screen, out Point point)
@@ -495,6 +574,49 @@ namespace BatchPdfPublisher.Views
             inverse.Invert();
             point = inverse.Transform(screen);
             return IsFinite(point);
+        }
+
+        internal bool TryProject(Rect drawingBounds, out Rect bounds)
+        {
+            if (!TryProjectUnclipped(drawingBounds, out bounds)) return false;
+            bounds.Intersect(new Rect(RenderSize));
+            return !bounds.IsEmpty;
+        }
+
+        internal bool TryProjectUnclipped(Rect drawingBounds, out Rect bounds)
+        {
+            bounds = Rect.Empty;
+            if (!(_previewTransform is Matrix transform) || drawingBounds.IsEmpty) return false;
+            bounds = new Rect(transform.Transform(drawingBounds.TopLeft), transform.Transform(drawingBounds.BottomRight));
+            return HasFiniteBounds(bounds);
+        }
+
+        internal bool ZoomAt(Point position, int delta)
+        {
+            if (!_previewTransform.HasValue || delta == 0) return false;
+            var next = Math.Max(.25, Math.Min(24, _zoom * Math.Pow(1.2, delta / 120.0)));
+            if (next == _zoom) return true;
+            var fromCenter = position - new Point(RenderSize.Width / 2, RenderSize.Height / 2);
+            // Keep the drawing point under the wheel stationary in screen coordinates.
+            _pan = fromCenter + (_pan - fromCenter) * (next / _zoom);
+            _zoom = next;
+            InvalidateVisual();
+            return true;
+        }
+
+        internal void PanBy(Vector difference)
+        {
+            if (!_previewTransform.HasValue) return;
+            _pan += difference;
+            InvalidateVisual();
+        }
+
+        internal void ResetView()
+        {
+            if (_zoom == 1 && _pan == default(Vector)) return;
+            _zoom = 1;
+            _pan = default;
+            InvalidateVisual();
         }
 
         internal static BitmapSource CreateThumbnail(List<DetailPreviewPrimitive> parts)
@@ -525,7 +647,8 @@ namespace BatchPdfPublisher.Views
 
         private static Matrix? DrawPreview(DrawingContext context, Rect size, List<DetailPreviewPrimitive> parts, Rect extent,
             Rect range, bool showOrigin, string error, double pixelsPerDip, Pen defaultStroke = null,
-            double minimumTextHeight = MinimumPreviewTextHeight, Point? origin = null, Point? reference = null)
+            double minimumTextHeight = MinimumPreviewTextHeight, Point? origin = null, Point? reference = null,
+            double zoom = 1, Vector pan = default)
         {
             defaultStroke = defaultStroke ?? Stroke;
             var strokeWidth = defaultStroke.Thickness;
@@ -543,10 +666,10 @@ namespace BatchPdfPublisher.Views
             var marker = origin ?? new Point();
             if (showOrigin) bounds.Union(reference ?? marker);
             if (!HasFiniteBounds(bounds)) return null;
-            var scale = Math.Min((size.Width - 24) / Math.Max(1e-6, bounds.Width), (size.Height - 24) / Math.Max(1e-6, bounds.Height));
+            var scale = zoom * Math.Min((size.Width - 24) / Math.Max(1e-6, bounds.Width), (size.Height - 24) / Math.Max(1e-6, bounds.Height));
             if (!IsFinite(scale) || scale <= 0) return null;
-            var transform = new Matrix(scale, 0, 0, -scale, size.Width / 2 - (bounds.Left + bounds.Width / 2) * scale,
-                size.Height / 2 + (bounds.Top + bounds.Height / 2) * scale);
+            var transform = new Matrix(scale, 0, 0, -scale, size.Width / 2 + pan.X - (bounds.Left + bounds.Width / 2) * scale,
+                size.Height / 2 + pan.Y + (bounds.Top + bounds.Height / 2) * scale);
             Point ToScreen(double x, double y) => transform.Transform(new Point(x, y));
             context.PushClip(new RectangleGeometry(size));
             var pens = new Dictionary<int, Pen>();

@@ -15,11 +15,19 @@
     <Content Include="Resources/Icons/LUCIDE-LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Page Include="../Shared/UI/WorkbenchTheme.xaml" Link="WorkbenchTheme.xaml" />
     <ProjectReference Include="../BuildingModel.Core/BuildingModel.Core.csproj" />
+    <ProjectReference Include="../StairDetail/src/WL.Stair.Core/WL.Stair.Core.Net8.csproj" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
+    <Compile Include="../StairDetail/src/WL.Stair.Cad2022/StairEditorPage.cs" Link="Shared/StairEditorPage.cs" />
+    <Compile Include="../StairDetail/src/WL.Stair.Cad2022/StairProjectStorage.cs" Link="Shared/StairProjectStorage.cs" />
+    <Compile Include="../StairDetail/src/WL.Stair.CadShared/StairEditorPreview.cs" Link="Shared/StairEditorPreview.cs" />
+    <Compile Include="../StairDetail/src/WL.Stair.CadShared/WanluoDataPaths.cs" Link="Shared/StairDataPaths.cs" />
+    <Compile Include="../StairDetail/src/WL.Stair.CadShared/JsonDataSerializer.cs" Link="Shared/StairJsonDataSerializer.cs" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <Compile Include="../Shared/CloudSyncAgentSignal.cs" Link="Shared/CloudSyncAgentSignal.cs" />
     <Compile Include="..\Shared\ProductVersion.cs" Link="ProductVersion.cs" />
     <Compile Include="..\BatchPdfPublisher\Infrastructure\UserDataPaths.cs" Link="Shared\UserDataPaths.cs" />
     <Compile Include="..\BatchPdfPublisher\Infrastructure\FileHash.cs" Link="Shared\FileHash.cs" />
+    <Compile Include="..\BatchPdfPublisher\Features\Drafting\Services\LineCorrectionGeometry.cs" Link="Shared\LineCorrectionGeometry.cs" />
     <Compile Include="..\BatchPdfPublisher\Features\Publishing\Models\ProjectProfile.cs" Link="Shared\ProjectProfile.cs" />
     <Compile Include="..\BatchPdfPublisher\Features\Publishing\Models\SheetCatalogItem.cs" Link="Shared\SheetCatalogItem.cs" />
     <Compile Include="..\BatchPdfPublisher\Features\Frames\Models\FrameDefinition.cs" Link="Shared\FrameDefinition.cs" />

@@ -186,6 +186,10 @@ namespace BatchPdfPublisher.Views
 
         private void RebaseAssets(string original, string destination, string root)
         {
+            RememberCurrentTitle();
+            foreach (var path in _titleEdits.Keys.Where(path => ExternalCadFolders.Contains(original, path)).ToList())
+                RemapTitleEdit(path, Path.Combine(destination, ExternalCadFolders.Relative(original, path)));
+            SavePreferences(state => state.RenameFolder(original, destination));
             foreach (var asset in _assets.Concat(_marked).Concat(_previewCache).Distinct())
             {
                 if (!ExternalCadFolders.Contains(original, asset.Path)) continue;
@@ -232,9 +236,12 @@ namespace BatchPdfPublisher.Views
 
         private void RenameAsset(ExternalCadAsset asset, Folder folder, string name)
         {
+            RememberCurrentTitle();
             var source = asset.Path;
             var target = ExternalCadFolders.RenameDrawing(folder.Root, folder.FullPath, asset, name);
             if (source == target) return;
+            RemapTitleEdit(source, target);
+            SavePreferences(state => state.RenameDrawing(source, target));
             var fileName = Path.GetFileNameWithoutExtension(target);
             if (asset.IsCollected) fileName = fileName.Substring(0, fileName.Length - (ExternalCadLibrary.Suffix.Length - 4));
             foreach (var entry in _assets.Concat(_marked).Concat(_previewCache).Concat(_cardImages.Keys).Distinct())
@@ -244,6 +251,8 @@ namespace BatchPdfPublisher.Views
                 entry.Name = fileName;
             }
             _assets = _assets.OrderBy(entry => entry.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            if (_preferences.FolderOrders.TryGetValue(folder.FullPath, out var order))
+                _assets = ExternalCadLibraryPreferences.ApplyOrder(_assets, order, entry => entry.Path);
             var matching = _assets.Where(entry => entry.Name.IndexOf(_search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
             var index = matching.IndexOf(asset);
             if (index >= 0) _page = index / PageSize;
@@ -259,6 +268,9 @@ namespace BatchPdfPublisher.Views
             if (!ConfirmRecycle(path)) return;
             try { ExternalCadFolders.RecycleDrawing(folder.Root, folder.FullPath, asset); }
             catch (OperationCanceledException) { _status.Text = "已取消删除。"; return; }
+            if (ReferenceEquals(_selected, asset)) _displayedTitle = _titleValue.Text;
+            RemapTitleEdit(path, null);
+            SavePreferences(state => state.ForgetDrawing(path));
             _assets.Remove(asset);
             _marked.RemoveAll(value => Same(value.Path, path));
             foreach (var cached in _previewCache.Where(value => Same(value.Path, path)).ToList())
@@ -299,6 +311,7 @@ namespace BatchPdfPublisher.Views
             if (sourceFolder == null || !Same(sourceFolder, Path.GetDirectoryName(sourcePath))) return;
             var targetPath = Path.Combine(target.FullPath, Path.GetFileName(sourcePath));
             _movingAsset = true;
+            RememberCurrentTitle();
             _thumbnailTimer.Stop();
             _status.Text = "正在移动「" + asset.Name + "」…";
             try
@@ -310,6 +323,8 @@ namespace BatchPdfPublisher.Views
                     ExternalCadLibrary.RequireSameDrawing(asset);
                     ExternalCadFolders.MoveDrawing(sourcePath, targetPath);
                 });
+                RemapTitleEdit(sourcePath, targetPath);
+                SavePreferences(state => state.RenameDrawing(sourcePath, targetPath));
                 if (_closed) return;
                 foreach (var value in _assets.Concat(_marked).Concat(_previewCache).Append(asset).Distinct())
                 {
@@ -345,7 +360,7 @@ namespace BatchPdfPublisher.Views
                 var asset = _dragAsset;
                 _dragAsset = null;
                 try { DragDrop.DoDragDrop(_cards, new DataObject(typeof(ExternalCadAsset), asset), DragDropEffects.Move); }
-                finally { HighlightDrop(null); }
+                finally { HighlightDrop(null); MarkCardDrop(null, false); }
             };
             _folders.PreviewKeyDown += (sender, args) =>
             {

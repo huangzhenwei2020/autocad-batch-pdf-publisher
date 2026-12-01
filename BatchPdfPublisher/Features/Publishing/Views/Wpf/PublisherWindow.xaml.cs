@@ -30,6 +30,7 @@ namespace BatchPdfPublisher.Views
         private bool _selectionFromGrid;
         private bool _quickUpdating;
         private bool _generatingPreview;
+        private bool _packagingDrawings;
         private int _previewVersion;
         private Point _dragStart;
         private SheetItem _dragSheet;
@@ -114,7 +115,7 @@ namespace BatchPdfPublisher.Views
         }
 
         internal PublisherViewModel ViewModel => _viewModel;
-        private bool Busy => _viewModel.IsPublishing || _viewModel.IsScanning || _generatingPreview;
+        private bool Busy => _viewModel.IsPublishing || _viewModel.IsScanning || _generatingPreview || _packagingDrawings;
 
         private void UpdateBusyUi()
         {
@@ -1000,6 +1001,58 @@ namespace BatchPdfPublisher.Views
         {
             if (!Busy)
                 MessageBox.Show(this, _viewModel.SaveAllOpenCadFiles(), "全部保存");
+        }
+
+        private async void PackageCheckedDrawings_Click(object sender, RoutedEventArgs e)
+        {
+            if (Busy)
+                return;
+
+            var paths = _viewModel.CadFiles.Where(file => file.IsSelected).Select(file => file.Path).ToArray();
+            if (paths.Length == 0)
+            {
+                MessageBox.Show(this, "请先在左侧 CAD 文件列表勾选要打包的图纸。", "打包勾选图纸");
+                return;
+            }
+
+            var invalidChars = Path.GetInvalidFileNameChars();
+            var projectName = string.Concat((_viewModel.SelectedProject?.Name ?? "")
+                .Select(character => invalidChars.Contains(character) ? '_' : character)).Trim().TrimEnd('.');
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "打包勾选图纸（使用已保存的 DWG）",
+                Filter = "ZIP 压缩包 (*.zip)|*.zip",
+                DefaultExt = ".zip",
+                FileName = (string.IsNullOrWhiteSpace(projectName) ? "CAD图纸" : projectName + "-CAD图纸") + ".zip",
+                InitialDirectory = _viewModel.GetProjectFolder(),
+                OverwritePrompt = true
+            };
+            if (dialog.ShowDialog(this) != true)
+                return;
+
+            _packagingDrawings = true;
+            UpdateBusyUi();
+            Progress.IsIndeterminate = true;
+            _viewModel.ReportDrawingPackageStatus($"正在打包 {paths.Length} 个 DWG…");
+            try
+            {
+                var destination = dialog.FileName;
+                var replaceExisting = File.Exists(destination);
+                await Task.Run(() => DrawingPackageService.Create(paths, destination, replaceExisting));
+                _viewModel.ReportDrawingPackageStatus($"已打包 {paths.Length} 个 DWG：{destination}");
+                MessageBox.Show(this, $"已打包 {paths.Length} 个 DWG。\n\n{destination}", "打包勾选图纸");
+            }
+            catch (Exception exception)
+            {
+                _viewModel.ReportDrawingPackageStatus("图纸打包失败。");
+                MessageBox.Show(this, exception.Message, "图纸打包失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                _packagingDrawings = false;
+                Progress.IsIndeterminate = false;
+                UpdateBusyUi();
+            }
         }
 
         private void CadFiles_DoubleClick(object sender, MouseButtonEventArgs e)

@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Autodesk.AutoCAD.ApplicationServices;
@@ -65,6 +66,7 @@ namespace BatchPdfPublisher.Views
         private bool _renderingThumbnail;
         private List<ExternalCadAsset> _assets = new List<ExternalCadAsset>();
         private readonly Dictionary<ExternalCadAsset, Border> _borders = new Dictionary<ExternalCadAsset, Border>();
+        private readonly Dictionary<ExternalCadAsset, FrameworkElement> _cardActivity = new Dictionary<ExternalCadAsset, FrameworkElement>();
         private readonly List<PendingThumbnail> _pendingThumbnails = new List<PendingThumbnail>();
         private ExternalCadAsset _selected;
         private Button _insert, _batch, _clear, _previous, _next, _deleteAsset;
@@ -91,8 +93,9 @@ namespace BatchPdfPublisher.Views
         private ExternalCadLibraryWindow(Document document)
         {
             _document = document;
+            _preferences = ExternalCadLibraryPreferences.Open();
             _thumbnailHost = typeof(Database).Assembly.GetName().Version + ":" + ExternalCadTianzhengVersion.ReadLoadedVersion();
-            _insertion = new ExternalCadInsertControls(document.Database);
+            _insertion = new ExternalCadInsertControls(document.Database, _preferences.Gallery);
             _window = BppDialog.Create("外部 CAD 图库", 1330, 800);
             _window.MinWidth = 850;
             _window.MinHeight = 560;
@@ -243,6 +246,8 @@ namespace BatchPdfPublisher.Views
                 _ = LoadFolderAsync(folder);
             };
             HookFolderInteraction();
+            HookCardOrder();
+            HookGalleryPreferences(form);
             foreach (var box in new[] { _title, _number }) { box.Checked += (s, e) => UpdateLabel(); box.Unchecked += (s, e) => UpdateLabel(); }
             foreach (var field in new[] { _titleValue, _numberValue, _scale }) field.TextChanged += (s, e) => UpdateLabel();
             try { _libraryRoots.AddRange(ExternalCadFolders.Load()); }
@@ -378,6 +383,8 @@ namespace BatchPdfPublisher.Views
                 var previews = _previewCache.Concat(_cardImages.Keys).ToLookup(cached => cached.Path, StringComparer.OrdinalIgnoreCase);
                 _assets = assets.Select(asset => previews[asset.Path].FirstOrDefault(cached =>
                     cached.Size == asset.Size && cached.LastWriteUtc == asset.LastWriteUtc) ?? asset).ToList();
+                if (_preferences.FolderOrders.TryGetValue(folder.FullPath, out var order))
+                    _assets = ExternalCadLibraryPreferences.ApplyOrder(_assets, order, asset => asset.Path);
                 var paths = _assets.ToDictionary(asset => asset.Path, StringComparer.OrdinalIgnoreCase);
                 for (var index = _marked.Count - 1; index >= 0; index--)
                 {
@@ -385,8 +392,8 @@ namespace BatchPdfPublisher.Views
                     if (paths.TryGetValue(_marked[index].Path, out var replacement)) _marked[index] = replacement;
                     else _marked.RemoveAt(index);
                 }
-                DisplayPage();
-                _status.Text = _assets.Count == 0 ? "可在左侧展开并选择子文件夹。" : "双击卡片插入单项，或勾选后批量插入。";
+                RestoreGalleryPage(folder);
+                _status.Text = _assets.Count == 0 ? "可在左侧展开并选择子文件夹。" : "拖动卡片排序，双击插入单项，或勾选后批量插入。";
             }
             catch (Exception ex)
             {
@@ -404,6 +411,7 @@ namespace BatchPdfPublisher.Views
             _page = Math.Max(0, Math.Min(_page, pages - 1));
             _cards.Children.Clear();
             _borders.Clear();
+            _cardActivity.Clear();
             _pendingThumbnails.Clear();
             foreach (var asset in visible.Skip(_page * PageSize).Take(PageSize)) _cards.Children.Add(Card(asset));
             if (visible.Count == 0)
@@ -480,11 +488,14 @@ namespace BatchPdfPublisher.Views
             image.Children.Add(preview);
             image.Children.Add(new Border { Background = Brush("#192C3B"), CornerRadius = new CornerRadius(4), Margin = new Thickness(7),
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Child = box });
+            var activity = CreatePreviewSpinner();
+            _cardActivity[asset] = activity;
+            image.Children.Add(activity);
             var type = new TextBlock { FontSize = 11, Margin = new Thickness(10, 4, 10, 9), TextTrimming = TextTrimming.CharacterEllipsis };
             UpdateCardType(asset, type);
             if (_cardImages.TryGetValue(asset, out var thumbnail))
                 preview.Thumbnail = thumbnail;
-            else if (asset.Error != null || asset.Preview?.Count == 0)
+            else if (asset.Error != null || asset.BrowsePreview?.Count == 0)
                 SetCardPlaceholder(asset, preview);
             else _pendingThumbnails.Add(new PendingThumbnail(asset, preview, box, type));
             box.IsEnabled = asset.Error == null;
@@ -494,7 +505,7 @@ namespace BatchPdfPublisher.Views
             stack.Children.Add(type);
             var card = new Border { Width = 168, Margin = new Thickness(4), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7),
                 Background = Brush("#14232F"), BorderBrush = Brush(_selected == asset ? "#1397FF" : "#2D4558"),
-                Child = stack, ToolTip = asset.Path + "\n拖到左侧文件夹可移动，右键可重命名或删除此 DWG" };
+                Child = stack, Tag = asset, ToolTip = asset.Path + "\n拖到其他卡片旁排序，拖到左侧文件夹移动 DWG" };
             card.SizeChanged += (sender, args) =>
             {
                 if (args.WidthChanged) preview.Height = Math.Max(72, args.NewSize.Width * .62);
@@ -502,6 +513,10 @@ namespace BatchPdfPublisher.Views
             card.MouseEnter += (sender, args) => { if (_selected != asset) card.BorderBrush = Brush("#51708A"); };
             card.MouseLeave += (sender, args) => { if (_selected != asset) card.BorderBrush = Brush("#2D4558"); };
             var menu = new ContextMenu();
+            var openFolder = new MenuItem { Header = "打开所在文件夹" };
+            BppIcons.SetKind(openFolder, "Folder");
+            openFolder.Click += (sender, args) => Run(() => OpenFolder(Path.GetDirectoryName(asset.Path)));
+            menu.Items.Add(openFolder);
             var rename = new MenuItem { Header = "重命名…" };
             BppIcons.SetKind(rename, "Text");
             rename.Click += (sender, args) => Run(() => PromptForAssetName(asset));
@@ -525,14 +540,38 @@ namespace BatchPdfPublisher.Views
             return card;
         }
 
+        private static FrameworkElement CreatePreviewSpinner()
+        {
+            var angle = new RotateTransform();
+            var ring = new Grid { Width = 16, Height = 16, RenderTransform = angle, RenderTransformOrigin = new Point(.5, .5) };
+            ring.Children.Add(new System.Windows.Shapes.Ellipse { Stroke = Brush("#3B5569"), StrokeThickness = 2 });
+            ring.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 8,1 A 7,7 0 0 1 15,8"),
+                Stroke = Brush("#4CB5FF"), StrokeThickness = 2,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            });
+            var badge = new Border
+            {
+                Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Background = Brush("#192C3B"),
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(7), Child = ring, IsHitTestVisible = false, Visibility = Visibility.Collapsed
+            };
+            System.Windows.Automation.AutomationProperties.SetName(badge, "正在读取预览");
+            badge.IsVisibleChanged += (sender, args) => angle.BeginAnimation(RotateTransform.AngleProperty,
+                badge.IsVisible ? new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900)) { RepeatBehavior = RepeatBehavior.Forever } : null);
+            return badge;
+        }
+
         private void Select(ExternalCadAsset asset)
         {
+            RememberCurrentTitle();
             _selected = asset;
             _assetName.Text = asset?.Name ?? "选择图库对象";
             _assetName.ToolTip = asset?.Path;
-            _titleValue.Text = asset?.Name ?? "";
+            _titleValue.Text = _displayedTitle = AssetTitle(asset);
             PaintPreview(asset, _large);
-            if (asset?.Preview != null)
+            if (asset?.BrowsePreview != null)
             {
                 var pending = _pendingThumbnails.FirstOrDefault(entry => entry.Asset == asset);
                 if (pending != null) pending.Provisional = false;
@@ -556,7 +595,7 @@ namespace BatchPdfPublisher.Views
             _thumbnailTimer.Start();
         }
 
-        private static bool NeedsPreview(ExternalCadAsset asset) => asset != null && asset.Preview == null && asset.Error == null;
+        private static bool NeedsPreview(ExternalCadAsset asset) => asset != null && asset.BrowsePreview == null && asset.Error == null;
 
         private async void LoadNextVisibleThumbnail()
         {
@@ -576,45 +615,52 @@ namespace BatchPdfPublisher.Views
                 && viewport.IntersectsWith(thumbnail.View.TransformToAncestor(_cardScroll).TransformBounds(new Rect(thumbnail.View.RenderSize))));
             var asset = selected ?? next?.Asset;
             if (asset == null) { _thumbnailTimer.Stop(); return; }
-            if (selected != null)
+            _cardActivity.TryGetValue(asset, out var activity);
+            _renderingThumbnail = true;
+            if (activity != null) activity.Visibility = Visibility.Visible;
+            try
             {
-                LoadPreview(asset);
-                PaintPreview(asset, _large);
-                UpdateAssetKind();
-                UpdateLabel();
-                UpdateCommands();
-            }
-            if (next != null)
-            {
-                _renderingThumbnail = true;
-                try
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                if (_closed || _movingAsset || _capturing || !_window.IsActive ||
+                    (selected != null && selected != _selected) ||
+                    (activity != null && (!_cardActivity.TryGetValue(asset, out var current) || current != activity))) return;
+                if (selected != null)
                 {
-                    if (await PaintCardPreviewAsync(next))
-                    {
-                        _pendingThumbnails.Remove(next);
-                        UpdateCardType(asset, next.Type);
-                        next.Box.IsEnabled = asset.Error == null;
-                        if (asset.Error != null) next.Box.IsChecked = false;
-                    }
+                    LoadBrowsePreview(asset);
+                    PaintPreview(asset, _large);
+                    UpdateAssetKind();
+                    UpdateLabel();
+                    UpdateCommands();
                 }
-                finally { _renderingThumbnail = false; }
+                if (next != null && await PaintCardPreviewAsync(next))
+                {
+                    _pendingThumbnails.Remove(next);
+                    UpdateCardType(asset, next.Type);
+                    next.Box.IsEnabled = asset.Error == null;
+                    if (asset.Error != null) next.Box.IsChecked = false;
+                }
+            }
+            finally
+            {
+                if (activity != null) activity.Visibility = Visibility.Collapsed;
+                _renderingThumbnail = false;
             }
             if (!_pendingThumbnails.Any(thumbnail => !thumbnail.Provisional) && !NeedsPreview(_selected)) _thumbnailTimer.Stop();
         }
 
-        private void LoadPreview(ExternalCadAsset asset)
+        private void LoadBrowsePreview(ExternalCadAsset asset)
         {
-            if (asset.Preview != null || asset.Error != null) return;
+            if (!NeedsPreview(asset)) return;
             try
             {
-                ExternalCadLibrary.LoadPreview(asset);
+                ExternalCadLibrary.LoadBrowsePreview(asset);
                 var stale = _previewCache.FirstOrDefault(value => Same(value.Path, asset.Path));
                 if (stale != null) _previewCache.Remove(stale);
                 _previewCache.AddFirst(asset);
-                var cachedParts = _previewCache.Sum(entry => (long)entry.Preview.Count);
+                var cachedParts = _previewCache.Sum(entry => (long)entry.BrowsePreview.Count);
                 while (_previewCache.Count > 96 || (_previewCache.Count > 1 && cachedParts > CachedPreviewParts))
                 {
-                    cachedParts -= _previewCache.Last.Value.Preview.Count;
+                    cachedParts -= _previewCache.Last.Value.BrowsePreview.Count;
                     _previewCache.RemoveLast();
                 }
             }
@@ -623,7 +669,7 @@ namespace BatchPdfPublisher.Views
 
         private static void SetCardPlaceholder(ExternalCadAsset asset, ExternalCadView view)
         {
-            view.Error = asset.Error != null ? "预览失败" : asset.Preview?.Count == 0 ? "CAD 中可查看此对象" : null;
+            view.Error = asset.Error != null ? "预览失败" : asset.BrowsePreview?.Count == 0 ? "CAD 中可查看此对象" : null;
             view.InvalidateVisual();
         }
 
@@ -636,7 +682,7 @@ namespace BatchPdfPublisher.Views
             if (_cardImages.TryGetValue(asset, out view.Thumbnail)) { view.InvalidateVisual(); return true; }
             var key = ExternalCadThumbnailCache.GetPath(asset, _thumbnailHost);
             var path = asset.Path;
-            var useEmbedded = asset.Preview == null;
+            var useEmbedded = asset.BrowsePreview == null;
             var fast = await Task.Run(() =>
             {
                 var entry = ExternalCadThumbnailCache.Read(key);
@@ -649,7 +695,7 @@ namespace BatchPdfPublisher.Views
                 pending.Provisional = true;
                 view.Thumbnail = fast.Preview;
                 pending.Type.Text += " · DWG 快照";
-                pending.Type.ToolTip = "显示图纸内保存的缩略图，选中可读取完整预览及天正版本信息。";
+                pending.Type.ToolTip = "显示图纸内保存的缩略图，选中可查看图形预览及天正版本信息。";
                 view.InvalidateVisual();
                 return false;
             }
@@ -657,12 +703,9 @@ namespace BatchPdfPublisher.Views
             if (cached == null)
             {
                 if (!_window.IsActive || _movingAsset || _capturing) return false;
-                List<DetailPreviewPrimitive> parts;
-                try
-                {
-                    parts = asset.Preview ?? ExternalCadLibrary.LoadCardGeometry(asset);
-                }
-                catch (Exception error) { asset.Error = error.Message; SetCardPlaceholder(asset, view); return true; }
+                LoadBrowsePreview(asset);
+                if (asset.Error != null) { SetCardPlaceholder(asset, view); return true; }
+                var parts = asset.BrowsePreview;
                 if (parts.Count == 0)
                 {
                     view.Error = "CAD 中可查看此对象";
@@ -695,9 +738,10 @@ namespace BatchPdfPublisher.Views
 
         private static void PaintPreview(ExternalCadAsset asset, ExternalCadView view)
         {
-            view.Parts = asset?.Preview == null ? null : ExternalCadPreview.Asset(asset, asset.Base, 0, 0, 1).ToList();
+            view.Parts = asset?.BrowsePreview;
+            view.SelectedOrigin = asset == null ? (Point?)null : new Point(asset.Base.X, asset.Base.Y);
             view.Error = asset == null ? "未选择图形" : asset.Error != null ? "预览失败"
-                : NeedsPreview(asset) ? "正在读取预览…" : view.Parts.Count == 0 ? "CAD 中可查看此对象" : null;
+                : NeedsPreview(asset) ? "正在读取预览…" : view.Parts?.Count == 0 ? "CAD 中可查看此对象" : null;
             view.InvalidateVisual();
         }
 
@@ -719,7 +763,7 @@ namespace BatchPdfPublisher.Views
         private void UpdateAssetKind()
         {
             var asset = _selected;
-            var inspected = asset?.Preview != null;
+            var inspected = asset?.BrowsePreview != null;
             _insertion.SetCanGroup(inspected && asset.LooseCount > 0);
             _assetKind.Text = !inspected ? (NeedsPreview(asset) ? "正在识别图块…" : "")
                 : asset.BlockCount == 0 ? "散图元 " + asset.LooseCount + " 个"
@@ -924,19 +968,25 @@ namespace BatchPdfPublisher.Views
             if ((sheet.Title && sheet.SingleTitle.Length > 80) || (sheet.Number && sheet.SingleNumber.Length > 12))
                 throw new InvalidOperationException("图名最多 80 字，编号最多 12 字。");
             var asset = _selected;
-            RequestPlacement(sheet, asset, turns => ExternalCadPreview.Single(sheet, asset, turns));
+            RequestPlacement(sheet, asset, placement => ExternalCadPreview.SinglePlacement(sheet, asset, placement));
         }
 
         private void Batch()
         {
             if (_marked.Count == 0) return;
-            var dialog = new ExternalCadBatchWindow(_document, _marked, _title.IsChecked == true, _number.IsChecked == true, _insertion);
+            var checkedAssets = _marked.GroupBy(asset => Path.GetDirectoryName(asset.Path), StringComparer.OrdinalIgnoreCase)
+                .SelectMany(group => _preferences.FolderOrders.TryGetValue(group.Key, out var order)
+                    ? ExternalCadLibraryPreferences.ApplyOrder(group, order, asset => asset.Path)
+                    : group.OrderBy(asset => asset.Name, StringComparer.CurrentCultureIgnoreCase).ToList());
+            var dialog = new ExternalCadBatchWindow(_document, checkedAssets, _title.IsChecked == true, _number.IsChecked == true,
+                _scale.Text, _insertion, _preferences);
             if (!dialog.Show(_window)) return;
             var sheet = dialog.Plan;
             RequestPlacement(sheet, null, ignored => ExternalCadPreview.BatchPlacement(sheet, dialog.FramePreview));
         }
 
-        private void RequestPlacement(ExternalCadSheet sheet, ExternalCadAsset single, Func<int, IEnumerable<DetailPreviewPrimitive>> geometry)
+        private void RequestPlacement(ExternalCadSheet sheet, ExternalCadAsset single,
+            Func<ExternalCadPlacementTransform, IEnumerable<DetailPreviewPrimitive>> geometry)
             => RunInCad(() => Place(sheet, single, geometry));
 
         private void RunInCad(Func<bool> action)
@@ -945,16 +995,19 @@ namespace BatchPdfPublisher.Views
             _window.Hide();
         }
 
-        private bool Place(ExternalCadSheet sheet, ExternalCadAsset single, Func<int, IEnumerable<DetailPreviewPrimitive>> geometry)
+        private bool Place(ExternalCadSheet sheet, ExternalCadAsset single,
+            Func<ExternalCadPlacementTransform, IEnumerable<DetailPreviewPrimitive>> geometry)
         {
-            using (var prepared = NeedsPreview(single) ? ExternalCadLibrary.OpenDrawing(single.Path) : null)
+            using (var prepared = single != null && single.Preview == null ? PreparePlacement(single) : null)
             {
-                if (prepared != null) ExternalCadLibrary.LoadPreview(single, prepared);
                 var jig = new ExternalCadInsertionJig(_document, single != null, sheet.Frame != null, geometry);
-                if (jig.Pick(out var point, out var turns))
+                if (jig.Pick(out var point, out var placement))
                 {
-                    ExternalCadSheet.Insert(_document, sheet, single, point, turns, prepared);
+                    int converted;
+                    using (var progress = new ExternalCadInsertionProgress(AcApp.MainWindow.Handle, "正在插入图库对象", single?.Name))
+                        converted = ExternalCadSheet.InsertTransformed(_document, sheet, single, point, placement, prepared, progress.Report);
                     _document.Editor.WriteMessage(single == null ? "\n已整批插入 " + sheet.Slots.Count + " 个对象。" : "\n已插入 " + single.Name + "。");
+                    if (converted > 0) _document.Editor.WriteMessage("\n" + converted + " 个受限代理对象已按其 DWG 图形转为散图元。");
                     return true;
                 }
             }
@@ -966,6 +1019,21 @@ namespace BatchPdfPublisher.Views
                 UpdateLabel();
             }
             return false;
+        }
+
+        private static Database PreparePlacement(ExternalCadAsset asset)
+        {
+            using (var progress = new ExternalCadInsertionProgress(AcApp.MainWindow.Handle, "正在读取 DWG", asset.Name))
+            {
+                var source = ExternalCadLibrary.OpenDrawing(asset.Path);
+                try
+                {
+                    progress.Report("正在准备定位预览", asset.Name, 0, 0);
+                    ExternalCadLibrary.LoadPreview(asset, source);
+                    return source;
+                }
+                catch { source.Dispose(); throw; }
+            }
         }
 
         private void Run(Action action)

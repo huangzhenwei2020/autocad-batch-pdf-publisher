@@ -228,6 +228,7 @@ namespace BatchPdfPublisher.ViewModels
             }
         }
         public string Status { get => _status; private set { _status = value; OnPropertyChanged(); } }
+        internal void ReportDrawingPackageStatus(string message) => Status = message;
 
         private void ScanCurrentDrawing()
         {

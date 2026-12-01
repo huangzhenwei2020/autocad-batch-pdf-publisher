@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
+using Autodesk.AutoCAD.Runtime;
 using BatchPdfPublisher.Models;
 
 namespace BatchPdfPublisher.Services
@@ -17,11 +18,12 @@ namespace BatchPdfPublisher.Services
         internal Extents3d Bounds;
         internal UnitsValue Units;
         internal List<DetailPreviewPrimitive> Preview;
+        internal List<DetailPreviewPrimitive> BrowsePreview;
         internal string Error;
         internal ExternalCadTianzhengVersion Tianzheng;
         internal string CachedTianzhengBadge, CachedTianzhengHint;
-        internal string TianzhengBadge => Tianzheng?.Badge ?? (Preview == null ? CachedTianzhengBadge : null);
-        internal string TianzhengHint => Tianzheng?.Hint ?? (Preview == null ? CachedTianzhengHint : null);
+        internal string TianzhengBadge => Tianzheng?.Badge ?? (BrowsePreview == null && Preview == null ? CachedTianzhengBadge : null);
+        internal string TianzhengHint => Tianzheng?.Hint ?? (BrowsePreview == null && Preview == null ? CachedTianzhengHint : null);
         internal bool HasNativeTitle;
         internal int BlockCount, LooseCount;
         internal long Size;
@@ -163,17 +165,18 @@ namespace BatchPdfPublisher.Services
                 LoadPreview(asset, source);
         }
 
-        internal static List<DetailPreviewPrimitive> LoadCardGeometry(ExternalCadAsset asset)
+        internal static void LoadBrowsePreview(ExternalCadAsset asset)
         {
+            if (asset.BrowsePreview != null) return;
             RequireSameDrawing(asset);
             using (var source = OpenDrawing(asset.Path))
             using (var transaction = source.TransactionManager.StartOpenCloseTransaction())
             {
-                var ids = Entities(source, transaction).Cast<ObjectId>();
-                asset.Tianzheng = ExternalCadTianzhengVersion.Read(source, ids, transaction);
-                var preview = ExternalCadThumbnail.Capture(ids, transaction, compact: true);
+                var ids = Entities(source, transaction);
+                ReadAssetInfo(asset, source, ids, transaction);
+                var preview = ExternalCadThumbnail.CaptureBrowse(ids.Cast<ObjectId>(), transaction, source.Extmin, source.Extmax);
                 RequireSameDrawing(asset);
-                return preview;
+                asset.BrowsePreview = preview;
             }
         }
 
@@ -183,18 +186,32 @@ namespace BatchPdfPublisher.Services
             using (var transaction = source.TransactionManager.StartOpenCloseTransaction())
             {
                 var ids = Entities(source, transaction);
-                asset.Base = source.Insbase;
-                asset.Units = source.Insunits;
-                asset.Tianzheng = ExternalCadTianzhengVersion.Read(source, ids.Cast<ObjectId>(), transaction);
+                ReadAssetInfo(asset, source, ids, transaction);
                 asset.Bounds = Measure(ids, transaction);
-                asset.BlockCount = ids.Cast<ObjectId>().Count(id => IsBlockReference(transaction.GetObject(id, OpenMode.ForRead)));
-                asset.LooseCount = ids.Count - asset.BlockCount;
-                asset.HasNativeTitle = ids.Cast<ObjectId>().Any(id => string.Equals(id.ObjectClass.DxfName,
-                    TianzhengTitleService.DrawingNameDxfName, StringComparison.OrdinalIgnoreCase));
                 var preview = ExternalCadThumbnail.Capture(ids.Cast<ObjectId>(), transaction);
                 RequireSameDrawing(asset);
                 asset.Preview = preview;
             }
+        }
+
+        private static void ReadAssetInfo(ExternalCadAsset asset, Database source, ObjectIdCollection ids, Transaction transaction)
+        {
+            asset.Base = source.Insbase;
+            asset.Units = source.Insunits;
+            asset.Tianzheng = ExternalCadTianzhengVersion.Read(source, ids.Cast<ObjectId>(), transaction);
+            var blockType = RXObject.GetClass(typeof(BlockReference));
+            var tableType = RXObject.GetClass(typeof(Table));
+            asset.BlockCount = 0;
+            asset.HasNativeTitle = false;
+            foreach (ObjectId id in ids)
+            {
+                var type = id.ObjectClass;
+                if (type == null) continue;
+                if (type.IsDerivedFrom(blockType) && !type.IsDerivedFrom(tableType)) asset.BlockCount++;
+                if (string.Equals(type.DxfName, TianzhengTitleService.DrawingNameDxfName, StringComparison.OrdinalIgnoreCase))
+                    asset.HasNativeTitle = true;
+            }
+            asset.LooseCount = ids.Count - asset.BlockCount;
         }
 
         internal static bool IsBlockReference(DBObject entity) => entity is BlockReference && !(entity is Table);

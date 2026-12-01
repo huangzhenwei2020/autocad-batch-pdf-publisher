@@ -98,6 +98,7 @@ namespace MiniCAD
         {
             Dwg::Handle Handle = Dwg::kNullHandle;
             std::string Signature;  // 导入完成时场景实体的序列化文本；另存时不同即视为修改过
+            bool AllowsLineCorrection = false;
         };
 
         std::string Path;
@@ -114,6 +115,14 @@ namespace MiniCAD
 
     namespace
     {
+        bool IsOrdinaryLinework(const Dwg::Entity& entity)
+        {
+            if (dynamic_cast<const Dwg::Line*>(&entity) || dynamic_cast<const Dwg::LwPolyline*>(&entity)) return true;
+            const auto* polyline = dynamic_cast<const Dwg::Polyline*>(&entity);
+            return polyline && static_cast<int>(polyline->Flags & (Dwg::PolylineFlags::CurveFit |
+                Dwg::PolylineFlags::SplineFit | Dwg::PolylineFlags::PolygonMesh | Dwg::PolylineFlags::PolyfaceMesh)) == 0;
+        }
+
         constexpr double kPi    = 3.14159265358979323846;
         constexpr double kTwoPi = 2.0 * kPi;
 
@@ -1333,7 +1342,11 @@ namespace MiniCAD
                         const Object::ObjectID id = conv->GetID();
                         m_scene.AddEntity(std::move(conv));
                         if (m_source != nullptr)
-                            m_source->Links[id].Handle = h;
+                        {
+                            auto& link = m_source->Links[id];
+                            link.Handle = h;
+                            link.AllowsLineCorrection = IsOrdinaryLinework(*e);
+                        }
                     }
                 }
             }
@@ -1515,7 +1528,11 @@ namespace MiniCAD
                             const Object::ObjectID id = conv->GetID();
                             m_scene.AddEntity(std::move(conv));
                             if (m_source != nullptr)
-                                m_source->Links[id].Handle = h;
+                            {
+                                auto& link = m_source->Links[id];
+                                link.Handle = h;
+                                link.AllowsLineCorrection = IsOrdinaryLinework(*e);
+                            }
                         }
                     }
                 }
@@ -6621,6 +6638,13 @@ namespace MiniCAD
                     for (const auto& segment : line->Segments) if (segment.StyleHandle == handle) return true;
         }
         return false;
+    }
+
+    bool CadSourceAllowsLineCorrection(const CadSource* source, uint64_t entity)
+    {
+        if (!source) return true;
+        const auto link = source->Links.find(entity);
+        return link == source->Links.end() || link->second.AllowsLineCorrection;
     }
 
     int CadSourceTchCount(const CadSource* source)

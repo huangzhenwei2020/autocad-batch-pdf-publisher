@@ -137,8 +137,8 @@ namespace MiniCAD::ClipboardTransfer
     class PasteCommand : public ICommand
     {
     public:
-        PasteCommand(std::shared_ptr<Scene> dependencies, std::vector<std::unique_ptr<Object>> entities)
-            : m_source(std::move(dependencies)), m_entities(std::move(entities)) {}
+        PasteCommand(std::shared_ptr<Scene> dependencies, std::vector<std::unique_ptr<Object>> entities, std::string name = "粘贴")
+            : m_source(std::move(dependencies)), m_entities(std::move(entities)), m_name(std::move(name)) {}
         bool Execute(Scene& scene) override
         {
             if (m_entities.empty()) return false;
@@ -166,10 +166,11 @@ namespace MiniCAD::ClipboardTransfer
             for (const auto& object : m_entities) scene.RemoveEntity(object->GetID());
             RestoreTables(scene, m_before);
         }
-        std::string GetName() const override { return "粘贴"; }
+        std::string GetName() const override { return m_name; }
     private:
         std::shared_ptr<Scene> m_source;
         std::vector<std::unique_ptr<Object>> m_entities;
+        std::string m_name;
         std::string m_before, m_after;
     };
 }

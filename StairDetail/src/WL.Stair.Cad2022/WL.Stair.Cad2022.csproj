@@ -89,6 +89,7 @@
     <Compile Include="StairSettingsWindow.cs" />
     <Compile Include="StairProjectStorage.cs" />
     <Compile Include="StairEditorPage.cs" />
+    <Compile Include="..\WL.Stair.CadShared\StairEditorPreview.cs"><Link>StairEditorPreview.cs</Link></Compile>
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>

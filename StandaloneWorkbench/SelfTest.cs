@@ -77,6 +77,8 @@ namespace Wanluo.StandaloneWorkbench
             var cad = (CadWorkspace)window.FindName("CadEditor");
             Check(cad.Client.State.EntityCount > 0, "Native drawing document is empty");
             await CadSelfTest.RunAsync(cad, root);
+            await CadLineCorrectionSelfTest.RunAsync(cad, root, SaveImage);
+            await CadStairSelfTest.RunAsync(cad, root);
             await CadInteractionSelfTest.RunAsync(cad, root);
             await CadCursorSelfTest.RunAsync(cad, root);
             await CadExtendedSelfTest.RunAsync(cad, root, SaveImage);

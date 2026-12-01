@@ -7,8 +7,12 @@
 #include "Document/DocumentManager.h"
 #include "Document/Command/LayerCommands.h"
 #include "Document/Command/LayoutCommands.h"
+#include "Document/Command/GeometryEditCommand.h"
+#include "Core/Entity/LineEntity.hpp"
+#include "Core/Entity/PolylineEntity.hpp"
 #include "CadStyleCommand.h"
 #include "CadDrawingSettingsCommand.h"
+#include "CadStairDrawing.h"
 #include "CadLayoutTools.h"
 #include "CadPerspectiveDrawTool.h"
 #include "CadPerspectiveSelectTool.h"
@@ -1026,10 +1030,197 @@ API int wl_property(Session* session, const char* name, const char* value, int k
     if (!session->EditorRef().SetSelectionProperty(name, property)) throw std::invalid_argument("参数未应用，请检查数值或选择对象。");
     session->Invalidate();
 }); }
+
+namespace
+{
+    struct CorrectionEdit
+    {
+        uint64_t id;
+        int start, count;
+    };
+
+    const char* SkipCorrection(Document& doc, const Entity* entity)
+    {
+        if (!entity || !doc.IsVisibleInActiveLayout(entity->GetAttr())) return "对象不在当前空间";
+        if (doc.GetScene().IsEntityLocked(*entity)) return "锁定图层";
+        if (!CadSourceAllowsLineCorrection(doc.GetCadSource(), entity->GetID())) return "原图对象类型不支持";
+        if (entity->IsKindOf<LineEntity>()) return nullptr;
+        if (entity->GetTypeInfo() != &PolylineEntity::TypeInfo) return "请选择直线或普通多段线";
+        const auto& polyline = static_cast<const PolylineEntity*>(entity)->GetPolyline();
+        if (!polyline.IsValid()) return "顶点不足";
+        if (std::abs(polyline.Normal.z) < 1 - 1e-10) return "倾斜平面多段线";
+        return nullptr;
+    }
+
+    bool ClosedCorrectionPolyline(const MiniCAD::Polyline& polyline)
+    {
+        return polyline.Points.size() > 2 && polyline.Points.front() == polyline.Points.back();
+    }
+
+    void WriteCorrectionPoints(std::ostream& output, std::span<const Math::Point3> points)
+    {
+        output << '[';
+        bool first = true;
+        for (const auto& point : points)
+        {
+            if (!first) output << ',';
+            first = false;
+            output << "{\"x\":" << point.x << ",\"y\":" << point.y << ",\"z\":" << point.z << '}';
+        }
+        output << ']';
+    }
+
+    void CheckCorrectionIdle(Editor& editor)
+    {
+        if (editor.IsToolRunning() || editor.IsBoxSelecting() || editor.GetGripEditor().IsDragging())
+            throw std::invalid_argument("请先完成当前绘图、框选或夹点操作。");
+    }
+}
+
+API const char* wl_line_correction_selection(Session* session)
+{
+    const char* result = nullptr;
+    Protect([&]
+    {
+        auto& doc = session->DocumentRef();
+        auto& editor = session->EditorRef();
+        CheckCorrectionIdle(editor);
+        const auto& selected = editor.GetSelection();
+        std::vector<Object::ObjectID> ids(selected.begin(), selected.end());
+        std::sort(ids.begin(), ids.end());
+        std::ostringstream output;
+        output << std::setprecision(std::numeric_limits<double>::max_digits10)
+            << "{\"document\":" << reinterpret_cast<uintptr_t>(&doc)
+            << ",\"revision\":" << doc.GetScene().GeometryVersion()
+            << ",\"selectionVersion\":" << editor.GetSelectionVersion() << ",\"items\":[";
+        bool first = true;
+        for (const auto id : ids)
+        {
+            if (!first) output << ',';
+            first = false;
+            const auto* entity = dynamic_cast<const Entity*>(doc.GetScene().GetEntity(id));
+            output << "{\"id\":" << id;
+            if (const auto* skip = SkipCorrection(doc, entity)) output << ",\"skip\":" << Quote(skip);
+            else if (const auto* line = dynamic_cast<const LineEntity*>(entity))
+            {
+                const Math::Point3 points[] = {line->GetLine().Start, line->GetLine().End};
+                output << ",\"type\":\"直线\",\"points\":";
+                WriteCorrectionPoints(output, points);
+            }
+            else
+            {
+                const auto& polyline = static_cast<const PolylineEntity*>(entity)->GetPolyline();
+                const bool closed = ClosedCorrectionPolyline(polyline);
+                output << ",\"type\":\"多段线\",\"closed\":" << (closed ? "true" : "false") << ",\"points\":";
+                WriteCorrectionPoints(output, std::span(polyline.Points).first(polyline.Points.size() - closed));
+                if (std::any_of(polyline.Bulges.begin(), polyline.Bulges.end(), [](double bulge) { return bulge != 0; }))
+                {
+                    output << ",\"arcPreview\":";
+                    WriteCorrectionPoints(output, polyline.Tessellate());
+                }
+            }
+            output << '}';
+        }
+        output << "]}";
+        session->state = output.str();
+        result = session->state.c_str();
+    });
+    return result;
+}
+
+API int wl_line_correction_apply(Session* session, uint64_t document, uint64_t revision, uint64_t selectionVersion,
+    const CorrectionEdit* edits, int editCount, const Math::Point3* points, int pointCount) { return Protect([&]
+{
+    auto& doc = session->DocumentRef();
+    auto& editor = session->EditorRef();
+    auto& scene = doc.GetScene();
+    CheckCorrectionIdle(editor);
+    if (document != reinterpret_cast<uintptr_t>(&doc) || revision != scene.GeometryVersion() ||
+        selectionVersion != editor.GetSelectionVersion())
+        throw std::invalid_argument("图纸或选择已变化，请重新打开线条校正。");
+    if (!edits || !points || editCount <= 0 || pointCount <= 0)
+        throw std::invalid_argument("没有可提交的校正结果。");
+    std::unordered_set<Object::ObjectID> seen;
+    std::vector<GeometryEditCommand::Item> changes;
+    changes.reserve(editCount);
+    for (int index = 0; index < editCount; ++index)
+    {
+        const auto& edit = edits[index];
+        const auto* entity = dynamic_cast<const Entity*>(scene.GetEntity(edit.id));
+        if (edit.start < 0 || edit.count < 2 || edit.start > pointCount - edit.count ||
+            !seen.insert(edit.id).second || !editor.GetSelection().contains(edit.id) || SkipCorrection(doc, entity))
+            throw std::invalid_argument("校正对象已变化或无法修改，请重新选择。");
+        const auto* begin = points + edit.start;
+        const auto* end = begin + edit.count;
+        if (!std::all_of(begin, end, [](const auto& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }))
+            throw std::invalid_argument("校正坐标无效。");
+        auto after = entity->Clone(edit.id);
+        if (auto* line = dynamic_cast<LineEntity*>(after.get()); line && edit.count == 2)
+            line->SetLine({begin[0], begin[1]});
+        else if (auto* polyline = dynamic_cast<PolylineEntity*>(after.get()))
+        {
+            auto geometry = polyline->GetPolyline();
+            const bool closed = ClosedCorrectionPolyline(geometry);
+            if (geometry.Points.size() - closed != static_cast<size_t>(edit.count))
+                throw std::invalid_argument("多段线顶点已变化。");
+            std::copy(begin, end, geometry.Points.begin());
+            if (closed) geometry.Points.back() = geometry.Points.front();
+            polyline->SetPolyline(std::move(geometry));
+        }
+        else throw std::invalid_argument("直线校正必须保留两个端点。");
+        changes.push_back({edit.id, entity->Clone(edit.id), std::move(after)});
+    }
+    doc.GetCommandStack().Execute(std::make_unique<GeometryEditCommand>("线条校正", std::move(changes)), scene);
+    editor.GetGripEditor().MarkDirty();
+    editor.InvalidateDisplay();
+    session->Invalidate();
+}); }
+
 API int wl_point(Session* session, double x, double y) { return Protect([&]
 {
     if (!std::isfinite(x) || !std::isfinite(y) || !session->EditorRef().SubmitPoint({x, y, 0})) throw std::invalid_argument("当前工具无法接收坐标。");
     session->Invalidate();
+}); }
+API int wl_stair_place(Session* session, uint64_t document, int layout, uint64_t viewport,
+    const WanluoStair::Primitive* items, int count, const Math::Point3* points, int pointCount,
+    const char* strings, int byteCount, const char* patternFolder) { return Protect([&]
+{
+    auto& doc = session->DocumentRef();
+    const auto* activeViewport = doc.EditingViewport();
+    if (document != reinterpret_cast<uintptr_t>(&doc) || layout != doc.ActiveLayout() ||
+        viewport != (activeViewport ? activeViewport->GetID() : 0) || session->busy)
+        throw std::invalid_argument("图纸或布局已切换，请重新开始楼梯大样。");
+    auto& editor = session->EditorRef();
+    CheckCorrectionIdle(editor);
+    const auto& scene = doc.GetScene();
+    if (!scene.CurrentSpaceIsPaper() && !scene.GetWorkingPlane().IsWorld())
+        throw std::invalid_argument("楼梯大样使用世界 XY 平面。请先输入 UCS WORLD，再插入。");
+    if (!items || count <= 0 || !points || pointCount <= 0 || !strings || byteCount <= 0)
+        throw std::invalid_argument("楼梯大样为空。");
+    if (!std::all_of(points, points + pointCount, [](const auto& point) {
+        return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
+    })) throw std::invalid_argument("楼梯大样含无效坐标。");
+    auto drawing = std::make_shared<WanluoStair::Drawing>();
+    for (int index = 0; index < count; ++index)
+    {
+        const auto& item = items[index];
+        if (item.start < 0 || item.count <= 0 || item.start > pointCount - item.count ||
+            item.text < 0 || item.text >= byteCount || !std::isfinite(item.size) || !std::isfinite(item.angle) ||
+            item.role < 0 || item.role >= static_cast<int>(drawing->layers.size()))
+            throw std::invalid_argument("楼梯大样实体参数无效。");
+        const auto* end = static_cast<const char*>(std::memchr(strings + item.text, 0, byteCount - item.text));
+        if (!end) throw std::invalid_argument("楼梯大样文字无效。");
+        WanluoStair::AddPrimitive(*drawing, item, {points + item.start, static_cast<size_t>(item.count)},
+            {strings + item.text, static_cast<size_t>(end - strings - item.text)}, patternFolder);
+    }
+    if (drawing->entities.empty()) throw std::invalid_argument("没有可插入的楼梯大样实体。");
+    const Math::Point3 anchor{};
+    editor.StartPasteTool(&drawing->entities, nullptr, &anchor, [drawing](std::vector<std::unique_ptr<Object>> objects)
+    {
+        return std::make_unique<ClipboardTransfer::PasteCommand>(drawing->styles, std::move(objects), "插入楼梯大样");
+    });
+    session->Invalidate();
+    session->RefreshCursor();
 }); }
 API int wl_world_to_screen(Session* session, double x, double y, int* pixelX, int* pixelY) { return Protect([&]
 {

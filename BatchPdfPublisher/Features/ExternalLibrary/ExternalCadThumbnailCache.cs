@@ -19,7 +19,7 @@ namespace BatchPdfPublisher.Services
         internal static string GetPath(ExternalCadAsset asset, string host)
         {
             var key = string.Join("\n", asset.Path.ToUpperInvariant(), asset.Size.ToString(CultureInfo.InvariantCulture),
-                asset.LastWriteUtc.Ticks.ToString(CultureInfo.InvariantCulture), host);
+                asset.LastWriteUtc.Ticks.ToString(CultureInfo.InvariantCulture), host, "browse-2");
             using (var hash = SHA256.Create())
             {
                 var name = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "");

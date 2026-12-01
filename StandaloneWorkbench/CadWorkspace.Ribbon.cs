@@ -58,6 +58,7 @@ namespace Wanluo.StandaloneWorkbench
             ModifyTools.Children.Add(Group("边界修改", Tool("offset", "偏移", "O", "OFFSET"), Tool("scissors", "修剪", "TR", "TRIM"), Tool("extend", "延伸", "EX", "EXTEND"), Tool("break", "打断", "BR", "BREAK"), Tool("corner-down-right", "圆角", "F", "FILLET"), Tool("chamfer", "倒角", "CHA", "CHAMFER")));
             ModifyTools.Children.Add(Group("组合编辑", Tool("scaling", "拉伸", "S", "STRETCH"), Tool("array", "阵列", "AR", "ARRAY"), Tool("expand", "分解", "X", "EXPLODE"), Tool("trash", "删除", "Del", "@delete")));
             ModifyTools.Children.Add(Group("多线", Tool("columns-2", "多线编辑", "MLEDIT", "MLEDIT")));
+            ModifyTools.Children.Add(Group("线条校正", Tool("line-correction", "线条校正", "XTJZ", "XTJZ")));
             ModifyTools.Children.Add(Group("剪贴板", Tool("scissors", "剪切", "Ctrl+X", "@cut"), Tool("copy", "复制", "Ctrl+C", "@copyclip"), Tool("copy", "带基点复制", "Ctrl+Shift+C", "@copybase"), Tool("block", "粘贴", "Ctrl+V", "@paste")));
             AnnotationTools.Children.Add(Group("文字与表格", Tool("text", "单行文字", "DT", "TEXT"), Tool("mtext", "多行文字", "MT", "MTEXT"), Tool("table", "表格", "TB", "TABLE"), ActionButton("text", "默认字高", TextHeight)));
             AnnotationTools.Children.Add(Group("尺寸标注", Tool("dimension", "线性标注", "DLI", "DIMLINEAR"), Tool("dimension", "对齐标注", "DAL", "DIMALIGNED"), Tool("angular", "角度标注", "DAN", "DIMANGULAR"), Tool("radius", "半径标注", "DRA", "DIMRADIUS"), Tool("radius", "直径标注", "DDI", "DIMDIAMETER")));
@@ -65,6 +66,7 @@ namespace Wanluo.StandaloneWorkbench
             AnnotationTools.Children.Add(Group("标注设置", ActionButton("dimension", "标注参数", DimensionSettings)));
             AnnotationTools.Children.Add(Group("命名样式", Tool("text", "文字样式", "STYLE", "STYLE"), Tool("columns-2", "多线样式", "MLS", "MLSTYLE")));
             InsertTools.Children.Add(Group("块与图像", Tool("block", "定义块", "B", "BLOCK"), Tool("block", "插入块", "I", "INSERT"), Tool("image", "图像", "IM", "IMAGE"), Tool("expand", "分解", "X", "EXPLODE")));
+            InsertTools.Children.Add(Group("建筑大样", Tool("stair-detail", "楼梯大样", "LTDY", "LTDY")));
             InsertTools.Children.Add(Group("参照", ActionButton("folder-open", "外部参照", LocateReferences)));
             ModifyTools.Children.Add(Group("撤销与重做", Tool("undo-2", "撤销", "Ctrl+Z", "@undo"), Tool("redo-2", "重做", "Ctrl+Y", "@redo")));
             ViewTools.Children.Add(Group("视图操作", Tool("maximize", "全图", "ZF", "@fit"), Tool("zoom-in", "缩放", "Z", "ZOOM"), Tool("hand", "平移", "PAN", "PAN")));
@@ -140,6 +142,10 @@ namespace Wanluo.StandaloneWorkbench
             if (command.Equals("NEW", StringComparison.OrdinalIgnoreCase) || command.Equals("QNEW", StringComparison.OrdinalIgnoreCase))
                 return NewDrawing();
             if (Client.IsBusy || _parameterOpen) return false;
+            if (command.Equals("LTDY", StringComparison.OrdinalIgnoreCase) || command.Equals("WLLTDY", StringComparison.OrdinalIgnoreCase))
+                return EditStair();
+            if (command.Equals("XTJZ", StringComparison.OrdinalIgnoreCase) || command.Equals("WLLINECORRECT", StringComparison.OrdinalIgnoreCase))
+                return CorrectLines();
             if (command.Equals("UCS", StringComparison.OrdinalIgnoreCase)) { WorkingPlaneSettings(); return true; }
             if (command.Equals("VPMAX", StringComparison.OrdinalIgnoreCase)) { if (Client.State.EditingViewport == 0 || Client.State.InlineViewport) EditViewportModel(); return true; }
             if (command.Equals("MSPACE", StringComparison.OrdinalIgnoreCase)) { if (!Client.State.InlineViewport) EditViewportModel(true); return true; }

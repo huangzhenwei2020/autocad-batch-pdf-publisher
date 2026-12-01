@@ -40,6 +40,7 @@
     <Compile Include="..\WL.Stair.Cad2022\StairSettingsWindow.cs" Link="StairSettingsWindow.cs" />
     <Compile Include="..\WL.Stair.Cad2022\StairProjectStorage.cs" Link="StairProjectStorage.cs" />
     <Compile Include="..\WL.Stair.Cad2022\StairEditorPage.cs" Link="StairEditorPage.cs" />
+    <Compile Include="..\WL.Stair.CadShared\StairEditorPreview.cs" Link="StairEditorPreview.cs" />
     <Compile Include="..\WL.Stair.CadShared\StairTitleService.cs" Link="StairTitleService.cs" />
     <Compile Include="..\WL.Stair.CadShared\WanluoDataPaths.cs" Link="WanluoDataPaths.cs" />
     <Compile Include="..\WL.Stair.CadShared\DraftingStandardBridge.cs" Link="DraftingStandardBridge.cs" />

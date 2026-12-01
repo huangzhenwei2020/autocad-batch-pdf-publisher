@@ -92,6 +92,16 @@ namespace BatchPdfPublisher.Services
                     ExternalCadLibrary.ToUnits(slot.Asset.Units, UnitsValue.Millimeters))) yield return part;
                 foreach (var part in ExternalCadSheet.Label(slot.Title, slot.Number, sheet.Scale, slot.X + slot.Width / 2, slot.Y))
                     yield return part;
+                if (slot.OverflowsFrame)
+                {
+                    var min = new Point2d(slot.CellLeft, slot.CellBottom);
+                    var max = new Point2d(slot.CellLeft + slot.CellWidth, slot.CellBottom + slot.CellHeight);
+                    foreach (var edge in Outline(min, max))
+                    {
+                        edge.Rgb = 0xFF766B;
+                        yield return edge;
+                    }
+                }
             }
         }
 
@@ -122,11 +132,24 @@ namespace BatchPdfPublisher.Services
         }
 
         internal static IEnumerable<DetailPreviewPrimitive> Single(ExternalCadSheet sheet, ExternalCadAsset asset, int turns)
+            => SinglePlacement(sheet, asset, new ExternalCadPlacementTransform(turns));
+
+        internal static IEnumerable<DetailPreviewPrimitive> SinglePlacement(ExternalCadSheet sheet, ExternalCadAsset asset,
+            ExternalCadPlacementTransform placement)
         {
             var factor = ExternalCadLibrary.ToUnits(asset.Units, UnitsValue.Millimeters);
-            var a = Rotate((asset.Bounds.MinPoint.X - asset.Base.X) * factor, (asset.Bounds.MinPoint.Y - asset.Base.Y) * factor, turns);
-            var b = Rotate((asset.Bounds.MaxPoint.X - asset.Base.X) * factor, (asset.Bounds.MaxPoint.Y - asset.Base.Y) * factor, turns);
-            var parts = GeometryCost(asset.Preview) <= DragBudget ? Asset(asset, asset.Base, 0, 0, factor, turns) : Outline(a, b);
+            var matrix = placement.Matrix(Point3d.Origin, placement.Anchor(asset), factor);
+            var bounds = asset.Bounds;
+            bounds.TransformBy(matrix);
+            var a = new Point2d(bounds.MinPoint.X, bounds.MinPoint.Y);
+            var b = new Point2d(bounds.MaxPoint.X, bounds.MaxPoint.Y);
+            Point2d Project(Point2d source)
+            {
+                var point = new Point3d(source.X, source.Y, 0).TransformBy(matrix);
+                return new Point2d(point.X, point.Y);
+            }
+            var parts = GeometryCost(asset.Preview) <= DragBudget
+                ? asset.Preview.Select(part => Transform(part, Project)) : Outline(a, b);
             foreach (var part in parts) yield return part;
             foreach (var part in ExternalCadSheet.Label(sheet.Title && !asset.HasNativeTitle ? sheet.SingleTitle : null, sheet.Number ? sheet.SingleNumber : null,
                 sheet.Scale, (a.X + b.X) / 2, Math.Min(a.Y, b.Y))) yield return part;
@@ -149,68 +172,123 @@ namespace BatchPdfPublisher.Services
         private readonly Document _document;
         private readonly bool _single;
         private readonly bool _hasFrame;
-        private readonly Func<int, IEnumerable<DetailPreviewPrimitive>> _geometry;
+        private readonly Func<ExternalCadPlacementTransform, IEnumerable<DetailPreviewPrimitive>> _geometry;
         private readonly double _unit;
         private List<DetailPreviewPrimitive> _preview;
         private bool _changed;
         private bool _hasPoint;
         private Point3d _point;
-        private int _turns;
+        private ExternalCadPlacementTransform _placement;
+        private ExternalCadPlacementKeyboard _keyboard;
+        private IntPtr _viewWindow;
 
         [DllImport("user32.dll", SetLastError = false)]
         private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
-        internal ExternalCadInsertionJig(Document document, bool single, bool hasFrame, Func<int, IEnumerable<DetailPreviewPrimitive>> geometry)
+        internal ExternalCadInsertionJig(Document document, bool single, bool hasFrame,
+            Func<ExternalCadPlacementTransform, IEnumerable<DetailPreviewPrimitive>> geometry)
         {
             _document = document;
             _single = single;
             _hasFrame = hasFrame;
             _geometry = geometry;
             _unit = ExternalCadLibrary.ToUnits(UnitsValue.Millimeters, document.Database.Insunits);
-            _preview = _geometry(0).ToList();
+            _preview = _geometry(_placement).ToList();
         }
 
-        internal bool Pick(out Point3d point, out int turns)
+        internal bool Pick(out Point3d point, out ExternalCadPlacementTransform placement)
         {
-            if (_single) AcApp.PreTranslateMessage += ApplyRotation;
+            if (_single)
+            {
+                _keyboard = new ExternalCadPlacementKeyboard(AcApp.MainWindow.Handle, ApplyPlacementKey);
+                AcApp.PreTranslateMessage += ApplyPlacementInput;
+            }
             try
             {
-                var result = _document.Editor.Drag(this);
+                PromptResult result;
+                do { result = _document.Editor.Drag(this); }
+                while (_single && result.Status == PromptStatus.Keyword && ApplyPlacementKeyword(result.StringResult));
                 point = _point;
-                turns = _turns;
+                placement = _placement;
                 return result.Status == PromptStatus.OK && _hasPoint;
             }
-            finally { if (_single) AcApp.PreTranslateMessage -= ApplyRotation; }
+            finally
+            {
+                if (_single) AcApp.PreTranslateMessage -= ApplyPlacementInput;
+                _keyboard?.Dispose();
+                _keyboard = null;
+                _viewWindow = IntPtr.Zero;
+            }
         }
 
-        private void ApplyRotation(object sender, PreTranslateMessageEventArgs args)
+        private void ApplyPlacementInput(object sender, PreTranslateMessageEventArgs args)
         {
             if (_document != AcApp.DocumentManager.MdiActiveDocument) return;
-            const int down = 0x204, up = 0x205, twice = 0x206;
+            const int move = 0x200, down = 0x204, up = 0x205, twice = 0x206;
             var message = args.Message;
+            if (message.message == move && message.hwnd != IntPtr.Zero) _viewWindow = message.hwnd;
             if (message.message != down && message.message != up && message.message != twice) return;
             args.Handled = true;
             if (message.message != up) return;
-            _turns = ExternalCadPreview.NextClockwiseTurn(_turns);
+            _placement = _placement.RotateClockwise();
             _changed = true;
-            PostMessage(message.hwnd, 0x200, message.wParam, message.lParam);
+            if (message.hwnd != IntPtr.Zero)
+                PostMessage(message.hwnd, move, IntPtr.Zero, message.lParam);
+        }
+
+        private bool ApplyPlacementKeyword(string keyword)
+        {
+            if (!ChangePlacement(keyword)) return false;
+            _preview = _geometry(_placement).ToList();
+            _changed = false;
+            return true;
+        }
+
+        private void ApplyPlacementKey(string command)
+        {
+            if (ChangePlacement(command)) _keyboard?.RefreshAtCursor(_viewWindow);
+        }
+
+        private bool ChangePlacement(string keyword)
+        {
+            switch (keyword)
+            {
+                case "Z": _placement = _placement.MirrorLeftRight(); break;
+                case "S": _placement = _placement.MirrorUpDown(); break;
+                case "A": _placement = _placement.CycleBase(); break;
+                default: return false;
+            }
+            _changed = true;
+            return true;
         }
 
         protected override SamplerStatus Sampler(JigPrompts prompts)
         {
             var hint = _single
-                ? "\n右键顺时针旋转 90°（已顺时针转 " + (((4 - _turns) % 4) * 90) + "°），左键插入，Esc 取消："
+                ? "\n角度 " + (((4 - _placement.Turns) % 4) * 90) + "° · 左右 " + (_placement.LeftRight ? "镜像" : "正常")
+                    + " · 上下 " + (_placement.UpDown ? "镜像" : "正常") + " · 基点 " + _placement.BaseLabel
+                    + "\n左键放置，右键顺时针转 90°"
+                    + (_keyboard?.IsActive == true ? "，按 Z / S / A 即时调整" : "，点击命令选项调整")
+                    + "，Esc 取消"
                 : (_hasFrame ? "\n指定第一张图框左下角" : "\n指定整批插入基点") + "，左键放置整批，Esc 取消：";
-            var result = prompts.AcquirePoint(new JigPromptPointOptions(hint)
+            var options = new JigPromptPointOptions(hint)
             {
                 UserInputControls = UserInputControls.Accept3dCoordinates | UserInputControls.GovernedByOrthoMode
-            });
+            };
+            if (_single)
+            {
+                options.Keywords.Add("Z", "Z", "左右镜像(Z)");
+                options.Keywords.Add("S", "S", "上下镜像(S)");
+                options.Keywords.Add("A", "A", "切换基点(A)");
+            }
+            var result = prompts.AcquirePoint(options);
+            if (result.Status == PromptStatus.Keyword) return SamplerStatus.OK;
             if (result.Status != PromptStatus.OK) return SamplerStatus.Cancel;
             var point = result.Value.TransformBy(_document.Editor.CurrentUserCoordinateSystem);
             if (_hasPoint && _point.IsEqualTo(point) && !_changed) return SamplerStatus.NoChange;
             _point = point;
             _hasPoint = true;
-            if (_changed) { _preview = _geometry(_turns).ToList(); _changed = false; }
+            if (_changed) { _preview = _geometry(_placement).ToList(); _changed = false; }
             return SamplerStatus.OK;
         }
 

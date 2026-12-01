@@ -11,23 +11,85 @@ namespace BatchPdfPublisher.Services
     internal sealed class ExternalCadThumbnail
     {
         private const int HatchLineLimit = 120;
+        private const int BrowseTextLimit = 64;
+        private const int BrowseNativeTextLimit = 12;
         private readonly bool _compact;
+        private readonly bool _browse;
+        private readonly double _unitsPerPixel;
+        private int _nativeTextsRead;
         private readonly Transaction _transaction;
         private readonly Dictionary<ObjectId, LayerTableRecord> _layers = new Dictionary<ObjectId, LayerTableRecord>();
         private readonly List<DetailPreviewPrimitive> _fills = new List<DetailPreviewPrimitive>();
         private readonly List<DetailPreviewPrimitive> _lines = new List<DetailPreviewPrimitive>();
         private readonly List<DetailPreviewPrimitive> _labels = new List<DetailPreviewPrimitive>();
+        private readonly List<DetailPreviewPrimitive> _tinyLabels = new List<DetailPreviewPrimitive>();
 
-        private ExternalCadThumbnail(Transaction transaction, bool compact) { _transaction = transaction; _compact = compact; }
+        private ExternalCadThumbnail(Transaction transaction, bool compact, bool browse = false, double unitsPerPixel = 0)
+        {
+            _transaction = transaction;
+            _compact = compact;
+            _browse = browse;
+            _unitsPerPixel = unitsPerPixel;
+        }
 
         internal static List<DetailPreviewPrimitive> Capture(IEnumerable<ObjectId> ids, Transaction transaction, bool frame = false, bool compact = false)
+            => new ExternalCadThumbnail(transaction, compact).ReadAll(ids, frame);
+
+        internal static List<DetailPreviewPrimitive> CaptureBrowse(IEnumerable<ObjectId> ids, Transaction transaction,
+            Point3d minimum, Point3d maximum)
         {
-            var preview = new ExternalCadThumbnail(transaction, compact);
+            var units = FitUnitsPerPixel(minimum, maximum);
+            if (units <= 0)
+            {
+                // Some collected DWGs have not saved updated model-space extents. Estimate the fit
+                // from positions and curves, without measuring every font or expanding block contents.
+                Extents3d? extents = null;
+                void Include(Point3d point)
+                {
+                    if (double.IsNaN(point.X) || double.IsInfinity(point.X) ||
+                        double.IsNaN(point.Y) || double.IsInfinity(point.Y)) return;
+                    var bounds = extents ?? new Extents3d(point, point);
+                    bounds.AddPoint(point);
+                    extents = bounds;
+                }
+                foreach (var id in ids)
+                {
+                    try
+                    {
+                        if (!(transaction.GetObject(id, OpenMode.ForRead) is Entity entity) || !entity.Visible) continue;
+                        if (entity is DBText text) Include(text.Position);
+                        else if (entity is MText mtext) Include(mtext.Location);
+                        else if (entity is BlockReference block) Include(block.Position);
+                        else if (entity is Curve curve && !(curve is Xline) && !(curve is Ray))
+                        {
+                            var bounds = curve.GeometricExtents;
+                            Include(bounds.MinPoint);
+                            Include(bounds.MaxPoint);
+                        }
+                    }
+                    catch (Autodesk.AutoCAD.Runtime.Exception) { }
+                }
+                if (extents.HasValue) units = FitUnitsPerPixel(extents.Value.MinPoint, extents.Value.MaxPoint);
+            }
+            return new ExternalCadThumbnail(transaction, compact: true, browse: true, unitsPerPixel: units).ReadAll(ids, false);
+        }
+
+        private static double FitUnitsPerPixel(Point3d min, Point3d max)
+        {
+            var width = max.X - min.X;
+            var height = max.Y - min.Y;
+            if (!(width >= 0) || !(height >= 0) || double.IsInfinity(width) || double.IsInfinity(height)) return 0;
+            return Math.Max(width / 536, height / 324);
+        }
+
+        private List<DetailPreviewPrimitive> ReadAll(IEnumerable<ObjectId> ids, bool frame)
+        {
             foreach (var id in ids)
-                preview.Read(id, Matrix3d.Identity, ObjectId.Null, null, 0, 0, frame);
-            preview._fills.AddRange(preview._lines);
-            preview._fills.AddRange(preview._labels);
-            return preview._fills;
+                Read(id, Matrix3d.Identity, ObjectId.Null, null, 0, 0, frame);
+            if (_fills.Count == 0 && _lines.Count == 0 && _labels.Count == 0) _lines.AddRange(_tinyLabels);
+            _fills.AddRange(_lines);
+            _fills.AddRange(_labels);
+            return _fills;
         }
 
         private void Read(ObjectId id, Matrix3d transform, ObjectId blockLayer, int? blockColor, int blockDepth, int explodeDepth, bool frame = false)
@@ -64,17 +126,23 @@ namespace BatchPdfPublisher.Services
                 AddFill(new[] { new[] { 0, 1, 3, 2 }.Select(i => XY(solid.GetPointAt((short)i), transform)).ToArray() }, rgb, 1);
             else if (entity is DBText text)
             {
+                if (_browse && SkipText(text.Height, text.Position, transform)) return;
                 var value = text.TextString;
                 if (frame && text is AttributeDefinition tag && (string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal)))
                     value = tag.Tag;
                 AddText(text.GeometricExtents, value, transform, rgb);
             }
-            else if (entity is MText mtext) AddText(mtext.GeometricExtents, mtext.Text, transform, rgb);
+            else if (entity is MText mtext)
+            {
+                if (_browse && SkipText(mtext.TextHeight, mtext.Location, transform)) return;
+                AddText(mtext.GeometricExtents, mtext.Text, transform, rgb);
+            }
             else if (entity is Line line) AddLine(_lines, line.StartPoint, line.EndPoint, transform, rgb);
             else if (entity is Curve curve && !(curve is Xline) && !(curve is Ray))
                 AddPath(CurvePoints(curve).Select(point => XY(point, transform)), _lines, rgb);
             else if (explodeDepth < 4)
             {
+                if (_browse && IsNativeText(entity) && _nativeTextsRead++ >= BrowseNativeTextLimit) return;
                 using (var children = new DBObjectCollection())
                 {
                     try
@@ -90,6 +158,28 @@ namespace BatchPdfPublisher.Services
                     finally { foreach (DBObject item in children) item.Dispose(); }
                 }
             }
+        }
+
+        private static bool IsNativeText(Entity entity)
+        {
+            var name = entity is ProxyEntity proxy ? proxy.OriginalDxfName : entity.GetRXClass()?.DxfName;
+            return string.Equals(name, "TCH_TEXT", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "TCH_MTEXT", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool SkipText(double height, Point3d position, Matrix3d transform)
+        {
+            if (_labels.Count >= BrowseTextLimit) return true;
+            var scale = Math.Max(Vector3d.XAxis.TransformBy(transform).Length, Vector3d.YAxis.TransformBy(transform).Length);
+            if (height * scale >= 5 * _unitsPerPixel) return false;
+            // Text-only files still show a few strokes at the actual label positions.
+            if (_tinyLabels.Count < BrowseTextLimit && height > 0 && _lines.Count == 0 && _fills.Count == 0)
+            {
+                var start = XY(position, transform);
+                var end = XY(position + new Vector3d(height * 8, 0, 0), transform);
+                _tinyLabels.Add(Shape(DetailPreviewPrimitiveKind.Line, start, end, 0x435B6C));
+            }
+            return true;
         }
 
         private static int? Rgb(EntityColor color)
@@ -187,15 +277,23 @@ namespace BatchPdfPublisher.Services
             return new Point2d(p.X, p.Y);
         }
 
-        private static void AddPath(IEnumerable<Point2d> points, List<DetailPreviewPrimitive> parts, int? rgb)
+        private void AddPath(IEnumerable<Point2d> points, List<DetailPreviewPrimitive> parts, int? rgb)
         {
-            Point2d? previous = null;
+            Point2d? previous = null, last = null;
+            var minimum = Math.Max(1e-9, _unitsPerPixel * .55);
             foreach (var point in points)
             {
-                if (previous.HasValue && previous.Value.GetDistanceTo(point) > 1e-9)
-                    parts.Add(Shape(DetailPreviewPrimitiveKind.Line, previous.Value, point, rgb));
+                last = point;
+                if (previous.HasValue)
+                {
+                    if (previous.Value.GetDistanceTo(point) > minimum)
+                        parts.Add(Shape(DetailPreviewPrimitiveKind.Line, previous.Value, point, rgb));
+                    else if (_browse) continue;
+                }
                 previous = point;
             }
+            if (previous.HasValue && last.HasValue && previous.Value.GetDistanceTo(last.Value) > 1e-9)
+                parts.Add(Shape(DetailPreviewPrimitiveKind.Line, previous.Value, last.Value, rgb));
         }
 
         private static void AddLine(List<DetailPreviewPrimitive> parts, Point3d a, Point3d b, Matrix3d matrix, int? rgb)
@@ -220,6 +318,7 @@ namespace BatchPdfPublisher.Services
 
         private void AddText(Extents3d bounds, string text, Matrix3d matrix, int? rgb)
         {
+            if (_browse && text?.Length > 120) text = text.Substring(0, 120) + "…";
             text = ExternalCadLibrary.DecodeCadTextSymbols(text);
             if (string.IsNullOrWhiteSpace(text)) return;
             bounds.TransformBy(matrix);
