@@ -32,6 +32,15 @@ namespace BatchPdfPublisher.Services
 
     public sealed class FrameRegistrationService
     {
+        internal void PickAndRegister(Document document)
+        {
+            var options = new PromptEntityOptions("\n请选择要登记的图框图块: ");
+            options.SetRejectMessage("\n请选择一个图块参照。");
+            options.AddAllowedClass(typeof(BlockReference), true);
+            var result = document.Editor.GetEntity(options);
+            if (result.Status == PromptStatus.OK) Register(document, result.ObjectId);
+        }
+
         public void Register(Document document, ObjectId objectId)
         {
             var context = ReadReference(document, objectId);
@@ -40,7 +49,7 @@ namespace BatchPdfPublisher.Services
 
             var store = new PublishPlanStore();
             var frames = store.LoadFrames();
-            var sameName = frames.Where(x => string.Equals(x.BlockName, context.BlockName, StringComparison.OrdinalIgnoreCase)).ToList();
+            var sameName = frames.Where(x => x.MatchesBlockName(context.BlockName)).ToList();
             var sameVariant = sameName.FirstOrDefault(x => FrameIdentityService.IsSameVariant(x, context.AttributeTagSignature, context.DefinitionSignature, context.AspectRatio));
             if (sameVariant != null)
             {
@@ -59,7 +68,7 @@ namespace BatchPdfPublisher.Services
             }
             if (sameName.Count > 0 && MessageBox.Show("已存在同名图框，但当前图块的属性或几何定义不同。是否把它登记为同名图块的另一个版本？", "同名图框版本", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
 
-            var definition = ShowDialog(document, context, null);
+            var definition = ShowDialog(document, context, null, out _);
             if (definition == null) return;
             string templateError;
             if (!FrameTemplateStore.TrySave(document, objectId, definition, out templateError))
@@ -71,11 +80,14 @@ namespace BatchPdfPublisher.Services
             MessageBox.Show(FrameLayoutRangeService.HasValidRange(definition) ? "图框及排版范围登记成功。" : "图框登记成功；排版范围尚未写入。", "登记图框", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
-        public void Edit(Document document, FrameDefinition existing)
+        public void Edit(Document document, FrameDefinition existing) =>
+            EditRegistration(document, existing, updateCompany: false);
+
+        internal void EditRegistration(Document document, FrameDefinition existing, bool updateCompany)
         {
             if (document == null || existing == null) return;
             var companyAlias = FrameIdentityService.CompanyBlockAlias(existing);
-            if (existing.IsCompanyFrame)
+            if (existing.IsCompanyFrame && !updateCompany)
             {
                 existing = existing.Copy();
                 existing.IsCompanyFrame = false;
@@ -86,37 +98,119 @@ namespace BatchPdfPublisher.Services
             FrameContext context;
             using (document.LockDocument()) context = FindReference(document, existing, companyAlias);
             if (!ConfirmUniqueAttributeTags(document, context)) return;
-            var definition = ShowDialog(document, context, existing);
+            var definition = ShowDialog(document, context, existing, out var rangeUpdated);
             if (definition == null) return;
             definition.TemplateRelativePath = existing.TemplateRelativePath;
-            if (!context.ReferenceId.IsNull)
-            {
-                string templateError;
-                if (!FrameTemplateStore.TrySave(document, context.ReferenceId, definition, out templateError))
-                { MessageBox.Show("图框修改未保存：无法更新便携图框模板。\r\n" + templateError, "登记图框", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-            }
 
             var store = new PublishPlanStore();
-            var frames = store.LoadFrames();
-            var index = frames.FindIndex(x => !string.IsNullOrWhiteSpace(existing.RegistrationId) && string.Equals(x.RegistrationId, existing.RegistrationId, StringComparison.OrdinalIgnoreCase));
-            if (index < 0) index = frames.FindIndex(x => ReferenceMatchesLegacy(x, existing));
-            if (index < 0) frames.Add(definition);
-            else frames[index] = definition;
-            store.SaveFrames(frames);
-            MessageBox.Show(FrameLayoutRangeService.HasValidRange(definition) ? "图框排版范围已重新登记成功。" : "图框登记已更新；排版范围尚未写入。", "修改图框登记", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (existing.IsCompanyFrame)
+            {
+                SaveWithBlockRename(document, existing, definition, context.ReferenceId,
+                    () => store.ReplaceCompanyFrameRegistration(existing, definition, rangeUpdated));
+                MessageBox.Show("公司图框登记已保存。", "修改图框登记", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var reuseTemplate = FrameTemplatePaths.ExistingSnapshot(existing) != null
+                && !string.IsNullOrWhiteSpace(existing.DefinitionSignature)
+                && string.Equals(existing.DefinitionSignature, context.DefinitionSignature, StringComparison.Ordinal);
+            SaveWithBlockRename(document, existing, definition, context.ReferenceId, () =>
+            {
+                var frames = store.LoadFrames();
+                var index = frames.FindIndex(x => !string.IsNullOrWhiteSpace(existing.RegistrationId) && string.Equals(x.RegistrationId, existing.RegistrationId, StringComparison.OrdinalIgnoreCase));
+                if (index < 0) index = frames.FindIndex(x => ReferenceMatchesLegacy(x, existing));
+                if (!string.Equals(existing.BlockName, definition.BlockName, StringComparison.OrdinalIgnoreCase) &&
+                    frames.Where((item, position) => position != index).Any(item =>
+                        string.Equals(item.BlockName, definition.BlockName, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("本项目已存在名为「" + definition.BlockName + "」的图框。");
+                if (!context.ReferenceId.IsNull && !reuseTemplate &&
+                    !FrameTemplateStore.TrySave(document, context.ReferenceId, definition, out var templateError))
+                    throw new InvalidOperationException("无法更新图框模板：" + templateError);
+                if (index < 0) frames.Add(definition);
+                else frames[index] = definition;
+                store.SaveFrames(frames);
+            });
+            MessageBox.Show(rangeUpdated ? "图框登记和排版范围已保存。" : "图框登记已保存。", "修改图框登记", MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
-        private static FrameDefinition ShowDialog(Document document, FrameContext context, FrameDefinition existing)
+        private static void SaveWithBlockRename(Document document, FrameDefinition existing, FrameDefinition definition,
+            ObjectId referenceId, Action save)
         {
-            var dialog = new FrameRegistrationWindow(context.BlockName, context.Guess, context.Attributes, existing,
+            if (string.Equals(existing.BlockName, definition.BlockName, StringComparison.Ordinal))
+            {
+                save();
+                return;
+            }
+            definition.PreviousBlockNames = (existing.PreviousBlockNames ?? new List<string>()).Concat(new[] { existing.BlockName })
+                .Where(name => !string.IsNullOrWhiteSpace(name) && !string.Equals(name, definition.BlockName, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            using (document.LockDocument())
+            using (var transaction = document.Database.TransactionManager.StartTransaction())
+            {
+                var recordId = RenameTarget(document, transaction, referenceId, definition.BlockName);
+                if (!recordId.IsNull)
+                {
+                    var record = (BlockTableRecord)transaction.GetObject(recordId, OpenMode.ForWrite);
+                    record.Name = definition.BlockName;
+                }
+                save();
+                transaction.Commit();
+            }
+        }
+
+        private static ObjectId RenameTarget(Document document, Transaction transaction, ObjectId referenceId, string name)
+        {
+            var table = (BlockTable)transaction.GetObject(document.Database.BlockTableId, OpenMode.ForRead);
+            var recordId = ObjectId.Null;
+            if (!referenceId.IsNull)
+            {
+                var reference = (BlockReference)transaction.GetObject(referenceId, OpenMode.ForRead);
+                recordId = reference.IsDynamicBlock ? reference.DynamicBlockTableRecord : reference.BlockTableRecord;
+            }
+            if (table.Has(name) && table[name] != recordId)
+                throw new InvalidOperationException("当前图纸已存在名为「" + name + "」的图块。");
+            return recordId;
+        }
+
+        private static void ValidateBlockRename(Document document, FrameDefinition existing, ObjectId referenceId, string name)
+        {
+            try { SymbolUtilityServices.ValidateSymbolName(name, false); }
+            catch (Autodesk.AutoCAD.Runtime.Exception)
+            { throw new ArgumentException("「" + name + "」不是有效的 CAD 图块名称。"); }
+            var store = new PublishPlanStore();
+            var registrations = existing.IsCompanyFrame
+                ? store.LoadCompanyFrameLibraries().Where(library => library.Name == existing.CompanyName)
+                    .SelectMany(library => library.Frames)
+                : store.LoadFrames();
+            if (!string.Equals(existing.BlockName, name, StringComparison.OrdinalIgnoreCase) && registrations.Any(frame =>
+                string.Equals(frame.BlockName, name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("当前图框库已存在名为「" + name + "」的登记。");
+            using (document.LockDocument())
+            using (var transaction = document.Database.TransactionManager.StartOpenCloseTransaction())
+                RenameTarget(document, transaction, referenceId, name);
+        }
+
+        private static FrameDefinition ShowDialog(Document document, FrameContext context, FrameDefinition existing, out bool rangeUpdated)
+        {
+            rangeUpdated = false;
+            var dialog = new FrameRegistrationWindow(existing?.BlockName ?? context.BlockName, context.Guess, context.Attributes, existing,
                 context.AttributeTagSignature, context.DefinitionSignature, context.AspectRatio,
-                () => ScanProjectCadFiles(document, context.BlockName));
+                () => ScanProjectCadFiles(document, context.BlockName),
+                name => ValidateBlockRename(document, existing, context.ReferenceId, name));
             var accepted = Autodesk.AutoCAD.ApplicationServices.Application.ShowModalWindow(dialog) == true;
             if (dialog.RequestedIssues.Count > 0) ScheduleIssueAction(dialog.RequestedIssues, dialog.OpenAllRequested);
             if (!accepted) return null;
             if (dialog.PickLayoutRangeRequested)
             {
-                try { PromptLayoutRange(document, dialog.Definition); }
+                try
+                {
+                    var rangeFrame = dialog.Definition.Copy();
+                    rangeFrame.BlockName = existing?.BlockName ?? context.BlockName;
+                    rangeUpdated = PromptLayoutRange(document, rangeFrame);
+                    if (rangeUpdated)
+                        FrameLayoutRangeService.SetRange(dialog.Definition, rangeFrame.LayoutLeftMargin, rangeFrame.LayoutRightMargin,
+                            rangeFrame.LayoutTopMargin, rangeFrame.LayoutBottomMargin);
+                }
                 catch (Exception exception) { MessageBox.Show("排版范围未写入：" + exception.Message, "登记图框", MessageBoxButton.OK, MessageBoxImage.Warning); }
             }
             return dialog.Definition;
@@ -296,16 +390,22 @@ namespace BatchPdfPublisher.Services
             using (var transaction = document.Database.TransactionManager.StartTransaction())
             {
                 var blockTable = (BlockTable)transaction.GetObject(document.Database.BlockTableId, OpenMode.ForRead);
-                var modelSpace = (BlockTableRecord)transaction.GetObject(blockTable[BlockTableRecord.ModelSpace], OpenMode.ForRead);
-                foreach (ObjectId id in modelSpace)
+                var blockReferenceClass = Autodesk.AutoCAD.Runtime.RXObject.GetClass(typeof(BlockReference));
+                foreach (ObjectId spaceId in blockTable)
                 {
-                    var reference = transaction.GetObject(id, OpenMode.ForRead) as BlockReference;
-                    if (reference == null) continue;
-                    var record = (BlockTableRecord)transaction.GetObject(reference.DynamicBlockTableRecord, OpenMode.ForRead);
-                    if (!string.Equals(record.Name, existing.BlockName, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(record.Name, companyAlias, StringComparison.OrdinalIgnoreCase)) continue;
-                    var candidate = CreateContext(reference, record.Name, transaction); candidate.ReferenceId = reference.ObjectId;
-                    if (FrameIdentityService.IsSameVariant(existing, candidate.AttributeTagSignature, candidate.DefinitionSignature, candidate.AspectRatio)) return candidate;
+                    var space = (BlockTableRecord)transaction.GetObject(spaceId, OpenMode.ForRead);
+                    if (!space.IsLayout) continue;
+                    foreach (ObjectId id in space)
+                    {
+                        if (!id.ObjectClass.IsDerivedFrom(blockReferenceClass)) continue;
+                        var reference = (BlockReference)transaction.GetObject(id, OpenMode.ForRead);
+                        var recordId = reference.IsDynamicBlock ? reference.DynamicBlockTableRecord : reference.BlockTableRecord;
+                        var record = (BlockTableRecord)transaction.GetObject(recordId, OpenMode.ForRead);
+                        if (!existing.MatchesBlockName(record.Name) &&
+                            !string.Equals(record.Name, companyAlias, StringComparison.OrdinalIgnoreCase)) continue;
+                        var candidate = CreateContext(reference, record.Name, transaction); candidate.ReferenceId = reference.ObjectId;
+                        if (FrameIdentityService.IsSameVariant(existing, candidate.AttributeTagSignature, candidate.DefinitionSignature, candidate.AspectRatio)) return candidate;
+                    }
                 }
             }
 

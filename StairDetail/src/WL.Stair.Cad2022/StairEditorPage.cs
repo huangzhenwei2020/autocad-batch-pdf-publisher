@@ -195,7 +195,7 @@ balanceStoreyPlatforms=function(s,linked){s.Flights.forEach(f=>f.TreadDepth=n(li
 const renderStoreysBeforeIndependentStairwell=renderStoreys;renderStoreys=function(){ensureIndependentStairwells();renderStoreysBeforeIndependentStairwell();state.Project.Storeys.forEach((s,si)=>{const details=editor.querySelector(`details.storey[data-storey='${si}']`),body=details?.querySelector('.storey-body'),firstGrid=body?.querySelector(':scope > .grid');if(!body||!firstGrid)return;const range=storeyStairwellRange(s),disabled=!s.IndependentStairwellEnabled,card=document.createElement('div');card.className='independent-stairwell'+(disabled?' disabled':'');card.dataset.independentStairwell=String(si);card.innerHTML=`<div class='independent-stairwell-head'><label><input type='checkbox' data-independent-enabled ${s.IndependentStairwellEnabled?'checked':''}> 本层使用独立楼梯井深度</label><button class='mini' type='button' data-measure='storey-stairwell:${si}' ${disabled?'disabled':''}>在 CAD 中拾取两条轴线</button></div><div class='grid'><div class='field'><label>本层井深（两轴距离 mm）</label><input type='number' min='1' step='10' data-independent-depth value='${s.StairwellDepthOverride>0?s.StairwellDepthOverride:state.Project.Construction.StairwellDepth}' ${disabled?'disabled':''}></div><div class='field'><label>对齐方式</label><select data-independent-alignment ${disabled?'disabled':''}><option value='0' ${n(s.StairwellAlignment)===0?'selected':''}>左轴对齐</option><option value='1' ${n(s.StairwellAlignment)===1?'selected':''}>居中对齐</option><option value='2' ${n(s.StairwellAlignment)===2?'selected':''}>右轴对齐</option></select></div><div class='field'><label>轴线附加偏移（右为正 mm）</label><input type='number' step='10' data-independent-offset value='${s.StairwellAxisOffset??0}' ${disabled?'disabled':''}></div><div class='independent-stairwell-readout'>解析轴线：左 ${range.left.toFixed(1)} mm　右 ${range.right.toFixed(1)} mm　净距 ${range.depth.toFixed(1)} mm</div></div></div>`;firstGrid.insertAdjacentElement('afterend',card)})};
 const bindBeforeIndependentStairwell=bind;bind=function(){bindBeforeIndependentStairwell();editor.querySelectorAll('[data-independent-stairwell]').forEach(card=>{const si=n(card.dataset.independentStairwell),s=state.Project.Storeys[si],enabled=card.querySelector('[data-independent-enabled]'),depth=card.querySelector('[data-independent-depth]'),alignment=card.querySelector('[data-independent-alignment]'),offset=card.querySelector('[data-independent-offset]'),readout=card.querySelector('.independent-stairwell-readout'),refreshReadout=()=>{const range=storeyStairwellRange(s);readout.textContent=`解析轴线：左 ${range.left.toFixed(1)} mm　右 ${range.right.toFixed(1)} mm　净距 ${range.depth.toFixed(1)} mm`},apply=()=>{s.StairwellDepthOverride=Math.max(1,n(depth.value));s.StairwellAlignment=n(alignment.value);s.StairwellAxisOffset=n(offset.value);applyStairwellConstraints();refreshReadout();post('preview')};enabled.onchange=()=>{s.IndependentStairwellEnabled=enabled.checked;if(enabled.checked&&n(s.StairwellDepthOverride)<=0)s.StairwellDepthOverride=n(state.Project.Construction.StairwellDepth);applyStairwellConstraints();render(false);post('preview')};depth.oninput=apply;depth.onchange=()=>{apply();render(false)};alignment.onchange=()=>{apply();render(false)};offset.oninput=apply;offset.onchange=()=>{apply();render(false)}})};
 mirrorLeftRight=function(){state.Project.Storeys.forEach(s=>{s.Flights.forEach(f=>f.Direction=-n(f.Direction));if(s.IndependentStairwellEnabled){if(n(s.StairwellAlignment)===0)s.StairwellAlignment=2;else if(n(s.StairwellAlignment)===2)s.StairwellAlignment=0;s.StairwellAxisOffset=-n(s.StairwellAxisOffset)}});applyStairwellConstraints();post('preview');render(false)};
-function syncAutomaticBaseElevation(){const p=state.Project,storeys=Array.isArray(p?.Storeys)?p.Storeys:[],count=Math.max(0,Math.min(storeys.length,Math.round(n(p?.BasementStoreyCount??0))));storeys.slice(0,count).forEach(s=>{if(n(s?.Height??0)<0)s.Height=Math.abs(n(s.Height))});p.BaseElevation=-storeys.slice(0,count).reduce((sum,s)=>sum+Math.max(0,n(s?.Height??0))*Math.max(1,Math.round(n(s?.PlanRepeatCount??1))),0);state.BaseElevationLocked=true}
+function syncAutomaticBaseElevation(){const p=state.Project,storeys=Array.isArray(p?.Storeys)?p.Storeys:[];if(p?.ModelBinding?.Floors?.length){const first=p.ModelBinding.Floors.find(f=>f.StairFloorId===storeys[0]?.LowerFloorId);if(first)p.BaseElevation=first.Elevation;state.BaseElevationLocked=true;return}const count=Math.max(0,Math.min(storeys.length,Math.round(n(p?.BasementStoreyCount??0))));storeys.slice(0,count).forEach(s=>{if(n(s?.Height??0)<0)s.Height=Math.abs(n(s.Height))});p.BaseElevation=-storeys.slice(0,count).reduce((sum,s)=>sum+Math.max(0,n(s?.Height??0))*Math.max(1,Math.round(n(s?.PlanRepeatCount??1))),0);state.BaseElevationLocked=true}
 const renderProjectBeforeAutomaticBaseElevation=renderProject;
 renderProject=function(){syncAutomaticBaseElevation();renderProjectBeforeAutomaticBaseElevation();const input=editor.querySelector(`[data-path='Project.BaseElevation']`);if(!input)return;input.disabled=true;input.value=state.Project.BaseElevation;const field=input.closest('.field'),label=field?.querySelector('label'),lockButton=label?.querySelector('.lock');if(lockButton)lockButton.remove();if(label)label.firstChild.textContent='最低层标高（由地下层自动计算） '};
 function selectedStairScheme(){return document.getElementById('stairSchemeChoice')?.value||''}
@@ -206,6 +206,35 @@ const renderProjectBeforeSchemeLibrary=renderProject;
 renderProject=function(){renderProjectBeforeSchemeLibrary();const schemes=Array.isArray(state.SavedSchemes)?state.SavedSchemes:[],card=document.createElement('div');card.className='card';card.innerHTML=`<div class='group-title'>跨项目楼梯方案库</div><div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap'><select id='stairSchemeChoice' style='min-width:190px;flex:1;border:1px solid #c8d1dc;border-radius:5px;padding:7px;background:#fff' ${schemes.length?'':'disabled'}>${schemes.length?schemes.map(name=>`<option value='${esc(name)}'>${esc(name)}</option>`).join(''):`<option value=''>尚未保存方案</option>`}</select><button class='mini' type='button' onclick='loadStairScheme()' ${schemes.length?'':'disabled'}>载入方案</button><button class='mini primary' type='button' onclick='saveStairScheme()'>当前参数另存为方案</button><button class='mini danger' type='button' onclick='deleteStairScheme()' ${schemes.length?'':'disabled'}>删除方案</button></div><div class='hint' style='margin-top:8px'>方案永久保存在本机公共方案库，可在任意项目中调用；项目名称、楼栋编号和 CAD 平面拾取缓存不会被其它项目覆盖。</div>`;editor.appendChild(card)};
 const sendMessageBeforeAutomaticBaseElevation=sendMessage;
 sendMessage=function(action,target){syncAutomaticBaseElevation();sendMessageBeforeAutomaticBaseElevation(action,target)};
+const renderProjectWithBinding=renderProject;
+renderProject=function(){
+    renderProjectWithBinding();
+    const binding=state.Project.ModelBinding;
+    const card=document.createElement('div');card.className='card';
+    const title=document.createElement('div');title.className='group-title';title.textContent='模型楼层';card.append(title);
+    const button=document.createElement('button');button.className='mini';button.textContent='选择楼栋／对应楼层…';button.onclick=()=>post('model-floors');card.append(button);
+    const summary=document.createElement('div');summary.className='hint';
+    summary.textContent=binding?[binding.BuildingName,binding.ModelName,state.Project.StairNumber].filter(Boolean).join(' · '):'手工楼层模式';card.append(summary);editor.prepend(card);
+    if(binding){
+        const label=editor.querySelector(`[data-path='Project.BaseElevation']`)?.closest('.field')?.querySelector('label');
+        if(label)label.firstChild.textContent='最低层标高（正式模型） ';
+    }
+};
+const renderBeforeModelFloorLocks=render;
+render=function(keep){
+    renderBeforeModelFloorLocks(keep);
+    if(!state.Project.ModelBinding)return;
+    for(const button of editor.querySelectorAll('#addBasement,#removeBasement,#addStorey,#removeStorey,[data-remove-storey]')){
+        button.disabled=true;button.title='调整层段数量前，请在「模型楼层」解除关联';
+    }
+    for(const field of editor.querySelectorAll('[data-path]')){
+        if(/^Project\.(SubprojectName|BuildingNumber|StairNumber|BasementStoreyCount)$/.test(field.dataset.path)||
+           /^Project\.Storeys\.\d+\.(Height|LowerFloorId|UpperFloorId|PlanFloorLabel)$/.test(field.dataset.path)||
+           /^Project\.Floors\.\d+\.PlanFloorLabel$/.test(field.dataset.path)){
+            field.disabled=true;field.title='在「项目资料 → 模型楼层」中修改';
+        }
+    }
+};
 syncAutomaticBaseElevation();render(false);
 </script></body></html>";
             return standalone ? page.Replace("</head>", @"<style>

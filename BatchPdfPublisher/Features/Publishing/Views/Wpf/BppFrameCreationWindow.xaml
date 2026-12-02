@@ -4,14 +4,15 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="BppTheme.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <local:MissingFrameLayoutRangeVisibility x:Key="MissingFrameLayoutRangeVisibility" />
         </ResourceDictionary>
     </Window.Resources>
     <Grid Margin="12">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="340" />
+            <ColumnDefinition Width="1.1*" MinWidth="395" />
+            <ColumnDefinition Width="*" MinWidth="330" />
         </Grid.ColumnDefinitions>
-        <TabControl Margin="4">
+        <TabControl x:Name="FrameTabs" Margin="4" SelectionChanged="FrameTab_Changed">
             <TabItem Header="新建图框">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="14">
@@ -44,7 +45,10 @@
                         <TextBlock Text="图框备注" Margin="3,12,3,0" />
                         <TextBox x:Name="Remark" Text="自建图框" />
                         <CheckBox x:Name="RegisterAfterCreation" Content="创建后自动登记到共用图框库" IsChecked="True" />
-                        <Button Content="选择对象创建图框块" Click="Create_Click" Style="{StaticResource BppPrimary}" />
+                        <WrapPanel>
+                            <Button Content="框选预览" Click="PreviewSelection_Click" />
+                            <Button Content="选择对象创建图框块" Click="Create_Click" Style="{StaticResource BppPrimary}" />
+                        </WrapPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
@@ -55,27 +59,52 @@
                         <ComboBox x:Name="InsertScale" IsEditable="True" />
                         <WrapPanel>
                             <Button Content="插入登记图框" Click="Insert_Click" Style="{StaticResource BppPrimary}" />
+                            <Button Content="拾取登记" Click="PickRegistration_Click" />
+                            <Button x:Name="EditRegistrationButton" Content="修改图框登记…" Click="EditRegistration_Click" IsEnabled="False" />
                             <Button Content="登记／修改排版范围" Click="Range_Click" />
+                            <Button Content="存为公司图框" Click="Company_Click" />
+                            <Button Content="保存图框库" Click="SaveLibrary_Click" />
+                            <Button Content="删除登记…" Click="DeleteRegistration_Click" />
+                            <Button Content="打开模板文件夹" Click="OpenTemplateFolder_Click" />
                         </WrapPanel>
                     </StackPanel>
                     <ComboBox x:Name="FrameSource" DockPanel.Dock="Top" SelectionChanged="FrameSource_Changed" ToolTip="按公司或本项目筛选可插入的图框。" />
-                    <ListBox x:Name="Frames" DisplayMemberPath="SelectionName" SelectionChanged="Frame_Changed" />
+                    <TextBox x:Name="FrameSearch" DockPanel.Dock="Top" TextChanged="FrameSearch_Changed" ToolTip="搜索图块名称、备注或公司" />
+                    <ListBox x:Name="Frames" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="Frame_Changed">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="未设置排版范围" Foreground="#FFD184"
+                                               FontSize="12" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"
+                                               Visibility="{Binding Converter={StaticResource MissingFrameLayoutRangeVisibility}}" />
+                                    <TextBlock Text="{Binding SelectionName}" ToolTip="{Binding SelectionName}"
+                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
                 </DockPanel>
             </TabItem>
         </TabControl>
         <Border Grid.Column="1" Style="{StaticResource BppCard}">
             <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="4,2,4,6">
+                    <Button DockPanel.Dock="Right" Content="适合视图" Click="FitPreview_Click" />
+                    <TextBlock Text="图框预览" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </DockPanel>
                 <StackPanel DockPanel.Dock="Bottom">
                     <TextBlock x:Name="SizeInfo" TextWrapping="Wrap" Margin="4,12" />
                     <TextBlock x:Name="FrameInfo" TextWrapping="Wrap" Margin="4,12" />
                     <Button Content="关闭" Click="Close_Click" />
                 </StackPanel>
-                <Viewbox Margin="16" Stretch="Uniform">
+                <Grid x:Name="PreviewHost" Margin="4" ClipToBounds="True">
+                <Viewbox x:Name="PaperOutlinePreview" Margin="12" Stretch="Uniform">
                     <Canvas x:Name="PaperPreview" Width="841" Height="594">
                         <Rectangle x:Name="PaperOutline" Width="841" Height="594" Fill="#F6F7F8" Stroke="#1397FF" StrokeThickness="2" />
                         <Rectangle x:Name="PaperInner" Canvas.Left="25" Canvas.Top="10" Width="806" Height="574" Stroke="#31404F" StrokeThickness="1" />
                     </Canvas>
                 </Viewbox>
+                </Grid>
             </DockPanel>
         </Border>
     </Grid>

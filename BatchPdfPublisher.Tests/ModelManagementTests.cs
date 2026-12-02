@@ -14,6 +14,7 @@ internal static class ModelManagementTests
         var b=BuildingModelJson.ModelFilePath(project,"副楼");BuildingModelProjectWorkflow.CreateNew(b,BuildingModelProjectWorkflow.Empty("副楼"));
         var original=File.ReadAllBytes(a);
         Check(BuildingModelCatalog.List(project,a).Count==2,"Legacy models were not discovered.");
+        CheckSubprojects(project, a, b);
         BuildingModelCatalog.Register(project,a,"dwg-A","A.dwg");BuildingModelCatalog.Register(project,b,"dwg-B","B.dwg");
         BuildingModelCatalog.Register(project,a,"dwg-B","B.dwg");
         StudioLaunch.RememberActiveModel(project,a,"dwg-A");StudioLaunch.RememberActiveModel(project,b,"dwg-B");
@@ -62,9 +63,43 @@ internal static class ModelManagementTests
         var movedA=BuildingModelJson.ModelFilePath(moved,"主楼");
         Check(StudioLaunch.ActiveModelPath(moved,"other","dwg-A")==movedA,"Project move lost per-DWG selection.");
         Check(BuildingModelCatalog.List(moved).Any(e=>e.ModelPath==movedA&&e.Available),"Relative catalog path not portable.");
+        var movedSubproject = BuildingModelCatalog.List(moved).Single(entry => entry.ModelPath == movedA).Subproject;
+        Check(movedSubproject?.Name == "主楼东座", "Moving the project lost the subproject binding.");
         var key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("DWG-A")));
         var marker=Path.Combine(moved,StudioLaunch.ModelFolderName,".drawing-models",key+".txt");File.WriteAllText(marker,"../escape.json");
         Reject(()=>StudioLaunch.ActiveModelPath(moved,"other","dwg-A"),"Unsafe marker accepted.");
         Console.WriteLine("MODEL_MANAGEMENT_CORE_OK legacyCatalog links multipleDwg liveSave token expiry cancel copyDraft registration collision portable "+moved);
+    }
+
+    private static void CheckSubprojects(string project, string a, string b)
+    {
+        Check(BuildingModelCatalog.Subprojects(project, out var revision).Count == 0 && revision == 0,
+            "Legacy models acquired unexpected subprojects.");
+        var models = BuildingModelCatalog.List(project);
+        var first = new BuildingSubproject { Name = "主楼", Number = "1#", ModelId = models.Single(row => row.ModelPath == a).Id };
+        var second = new BuildingSubproject { Name = "副楼", Number = "2#", ModelId = models.Single(row => row.ModelPath == b).Id };
+        var secondModel = BuildingModelJson.LoadModel(b);
+        var firstFloor = BuildingModelJson.LoadModel(a).Storeys[0];
+        secondModel.Storeys[0].Name = firstFloor.Name;
+        secondModel.Storeys[0].Elevation = firstFloor.Elevation + 500;
+        BuildingModelJson.SaveModel(b, secondModel);
+        BuildingModelCatalog.SaveSubprojects(project, revision, new[] { first, second });
+        Reject(() => BuildingModelCatalog.SaveSubprojects(project, revision, new[] { first }), "Stale subproject edit was saved.");
+
+        var rows = BuildingModelCatalog.Subprojects(project, out var updated);
+        rows[1].ModelId = rows[0].ModelId;
+        Reject(() => BuildingModelCatalog.SaveSubprojects(project, updated, rows), "One model was bound to two buildings.");
+        rows = BuildingModelCatalog.Subprojects(project, out updated);
+        rows[0].Name = "主楼东座";
+        BuildingModelCatalog.SaveSubprojects(project, updated, rows);
+        var refreshed = BuildingModelCatalog.List(project, b);
+        foreach (var expected in new[] { first, second })
+        {
+            var entry = refreshed.Single(row => row.Subproject?.Id == expected.Id);
+            var floor = BuildingModelJson.LoadModel(entry.ModelPath).Storeys.Single(row => row.Name == firstFloor.Name);
+            Check(entry.ModelPath == (expected == first ? a : b) && entry.IsCurrent == (expected == second) &&
+                floor.Elevation == firstFloor.Elevation + (expected == second ? 500 : 0), "Building model or floor elevations were mixed.");
+        }
+        Check(refreshed.Single(entry => entry.ModelPath == a).Subproject.Name == "主楼东座", "Rename changed the binding.");
     }
 }

@@ -15,7 +15,6 @@ namespace BatchPdfPublisher.Services
         private const string ProjectsFileName = "项目列表.json";
         private const string ActiveProjectFileName = "当前项目.txt";
         private const string LegacyFramesFileName = "BatchPdfPublisher.frames.json";
-        private const string CompanyFrameFolder = "公司图框库";
 
         public List<ProjectProfile> LoadProjects()
         {
@@ -94,7 +93,10 @@ namespace BatchPdfPublisher.Services
             return projects.FirstOrDefault(x => string.Equals(x.Name, activeName, StringComparison.OrdinalIgnoreCase)) ?? projects[0];
         }
 
-        public ProjectProfile CreateProject(string name, string projectFolder = null)
+        public ProjectProfile CreateProject(string name, string projectFolder = null) =>
+            CreateProject(name, projectFolder, activate: true);
+
+        internal ProjectProfile CreateProject(string name, string projectFolder, bool activate)
         {
             var cleanName = (name ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(cleanName)) throw new ArgumentException("项目名称不能为空。", nameof(name));
@@ -105,7 +107,7 @@ namespace BatchPdfPublisher.Services
             Directory.CreateDirectory(project.ProjectFolder);
             projects.Add(project);
             SaveProjects(projects);
-            SetActiveProject(cleanName);
+            if (activate) SetActiveProject(cleanName);
             return project;
         }
 
@@ -207,7 +209,7 @@ namespace BatchPdfPublisher.Services
 
         public List<CompanyFrameLibrary> LoadCompanyFrameLibraries()
         {
-            var path = Path.Combine(UserDataPaths.RootDirectory, CompanyFrameFolder, "公司图框.json");
+            var path = Path.Combine(UserDataPaths.CompanyFrameDirectory, "公司图框.json");
             if (!File.Exists(path)) return new List<CompanyFrameLibrary>();
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
             {
@@ -230,7 +232,7 @@ namespace BatchPdfPublisher.Services
                 .Where(frame => frame != null && !string.IsNullOrWhiteSpace(frame.BlockName)).ToList();
             if (selected.Count == 0) throw new ArgumentException("没有可保存的项目图框。", nameof(sourceFrames));
 
-            var folder = Path.Combine(UserDataPaths.RootDirectory, CompanyFrameFolder);
+            var folder = UserDataPaths.CompanyFrameDirectory;
             Directory.CreateDirectory(folder);
             using (var writeLock = File.Open(Path.Combine(folder, ".write.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
             {
@@ -314,6 +316,36 @@ namespace BatchPdfPublisher.Services
         internal FrameDefinition UpdateCompanyFrame(FrameDefinition original, Action<FrameDefinition> update)
             => EditCompanyFrame(original, (library, frame) => update(frame));
 
+        internal void ReplaceCompanyFrameRegistration(FrameDefinition original, FrameDefinition replacement, bool rangeUpdated)
+        {
+            EditCompanyFrame(original, (library, frame) =>
+            {
+                replacement.RegistrationId = frame.RegistrationId;
+                if (library.Frames.Any(candidate => !ReferenceEquals(candidate, frame) &&
+                    string.Equals(candidate.BlockName, replacement.BlockName, StringComparison.OrdinalIgnoreCase)) &&
+                    !string.Equals(frame.BlockName, replacement.BlockName, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("此公司库已存在名为「" + replacement.BlockName + "」的图框。");
+                replacement.TemplateRelativePath = frame.TemplateRelativePath;
+                replacement.TemplateSourceDrawingPath = frame.TemplateSourceDrawingPath;
+                replacement.DefinitionSignature = frame.DefinitionSignature;
+                replacement.AttributeTagSignature = frame.AttributeTagSignature;
+                replacement.ReferenceAspectRatio = frame.ReferenceAspectRatio;
+                replacement.DefaultBuilding = frame.DefaultBuilding;
+                replacement.DefaultSheetNumber = frame.DefaultSheetNumber;
+                replacement.DefaultSheetName = frame.DefaultSheetName;
+                replacement.DefaultPageNumber = frame.DefaultPageNumber;
+                if (!rangeUpdated)
+                {
+                    replacement.HasLayoutRange = frame.HasLayoutRange;
+                    replacement.LayoutLeftMargin = frame.LayoutLeftMargin;
+                    replacement.LayoutRightMargin = frame.LayoutRightMargin;
+                    replacement.LayoutTopMargin = frame.LayoutTopMargin;
+                    replacement.LayoutBottomMargin = frame.LayoutBottomMargin;
+                }
+                library.Frames[library.Frames.IndexOf(frame)] = replacement;
+            });
+        }
+
         internal void DeleteMissingCompanyFrame(FrameDefinition original)
         {
             EditCompanyFrame(original, (library, frame) =>
@@ -324,11 +356,14 @@ namespace BatchPdfPublisher.Services
             });
         }
 
+        internal void DeleteCompanyFrameRegistration(FrameDefinition original) =>
+            EditCompanyFrame(original, (library, frame) => library.Frames.Remove(frame));
+
         private FrameDefinition EditCompanyFrame(FrameDefinition original, Action<CompanyFrameLibrary, FrameDefinition> edit)
         {
             if (original?.IsCompanyFrame != true || string.IsNullOrWhiteSpace(original.RegistrationId))
                 throw new InvalidOperationException("请选择有效的公司图框登记。");
-            var folder = Path.Combine(UserDataPaths.RootDirectory, CompanyFrameFolder);
+            var folder = UserDataPaths.CompanyFrameDirectory;
             using (var writeLock = File.Open(Path.Combine(folder, ".write.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
             {
                 var libraries = LoadCompanyFrameLibraries();
@@ -346,7 +381,7 @@ namespace BatchPdfPublisher.Services
 
         internal string SaveCompanyFrameTemplate(FrameDefinition frame, Action<string> writeTemplate, string definitionSignature = null)
         {
-            var path = Path.Combine(UserDataPaths.RootDirectory, CompanyFrameFolder, Guid.NewGuid().ToString("N") + ".dwg");
+            var path = Path.Combine(UserDataPaths.CompanyFrameDirectory, Guid.NewGuid().ToString("N") + ".dwg");
             try
             {
                 return UpdateCompanyFrame(frame, stored =>
@@ -367,11 +402,14 @@ namespace BatchPdfPublisher.Services
 
         internal static bool IsCompanyTemplatePath(string path) =>
             string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)),
-                Path.Combine(UserDataPaths.RootDirectory, CompanyFrameFolder), StringComparison.OrdinalIgnoreCase);
+                UserDataPaths.CompanyFrameDirectory, StringComparison.OrdinalIgnoreCase);
 
         internal static bool SameFrameVariant(FrameDefinition left, FrameDefinition right)
         {
-            if (!string.Equals(left.BlockName, right.BlockName, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(left.BlockName, right.BlockName, StringComparison.OrdinalIgnoreCase))
+                return (left.MatchesBlockName(right.BlockName) || right.MatchesBlockName(left.BlockName)) &&
+                    !string.IsNullOrWhiteSpace(left.DefinitionSignature) &&
+                    string.Equals(left.DefinitionSignature, right.DefinitionSignature, StringComparison.Ordinal);
             if (!string.IsNullOrWhiteSpace(left.DefinitionSignature) && !string.IsNullOrWhiteSpace(right.DefinitionSignature))
                 return string.Equals(left.DefinitionSignature, right.DefinitionSignature, StringComparison.Ordinal);
             if (!string.IsNullOrWhiteSpace(left.AttributeTagSignature) && !string.IsNullOrWhiteSpace(right.AttributeTagSignature)

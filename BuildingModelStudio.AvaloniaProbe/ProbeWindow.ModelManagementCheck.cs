@@ -29,6 +29,13 @@ internal sealed partial class ProbeWindow
         Check(manager.Entries.Count==2,"Manager did not list legacy and current models.");
         manager.Scope.SelectedIndex=1;await Task.Delay(80);Check(manager.Models.ItemCount==1,"Current CAD drawing filter is incorrect.");
         manager.Scope.SelectedIndex=0;manager.Search.Text="方案二";await Task.Delay(80);Check(manager.Models.ItemCount==1,"Search did not filter.");manager.Search.Text="";await Task.Delay(80);
+        var first = new BuildingSubproject { Name = "主楼", Number = "1#", ModelId = manager.Entries.Single(entry => entry.ModelPath == a).Id };
+        var second = new BuildingSubproject { Name = "附楼", Number = "2#", ModelId = manager.Entries.Single(entry => entry.ModelPath == b).Id };
+        BuildingModelCatalog.Subprojects(folder, out var revision);
+        BuildingModelCatalog.SaveSubprojects(folder, revision, new[] { first, second });
+        manager.Refresh();
+        manager.Subprojects.SelectedItem = manager.Subprojects.Items.OfType<BuildingSubproject>().Single(row => row.Id == second.Id);
+        Check(manager.Models.ItemCount == 1 && manager.Selected?.ModelPath == b, "Choosing a subproject did not show its formal model.");
         for(var i=0;i<2;i++)
         {
             manager.Width=i==0?660:1000;manager.Height=i==0?460:640;await Task.Delay(150);
@@ -43,6 +50,7 @@ internal sealed partial class ProbeWindow
         var confirm=Windows().Single(w=>w.Title=="未保存的修改");
         confirm.GetVisualDescendants().OfType<Button>().Single(b=>(b.Content as string)=="取消").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await switching;Check(_filePath==a&&HasChanges,"Canceled switch discarded live draft.");
+        manager.Subprojects.SelectedIndex = 0;
         await manager.Run("Save");Check(!HasChanges&&BuildingModelJson.LoadModel(a).Walls[0].X1==_session.Model.Walls[0].X1,"Manager save ignored live edit.");
         var sourceBytes=File.ReadAllBytes(a);wall=_session.Model.Walls[0];Check(_session.TryMoveWallGripOnly(wall.Id,0,wall.X1+20,wall.Y1,out error),error);
         var unsavedX=_session.Model.Walls[0].X1;

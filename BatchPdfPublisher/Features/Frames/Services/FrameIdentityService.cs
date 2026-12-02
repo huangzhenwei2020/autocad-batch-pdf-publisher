@@ -75,6 +75,9 @@ namespace BatchPdfPublisher.Services
 
             var candidates = frames.Where(x => string.Equals(x.BlockName, blockName, StringComparison.OrdinalIgnoreCase)
                 && (!x.IsCompanyFrame || IsSameVariant(x, attributeSignature, definitionSignature, aspectRatio))).ToList();
+            if (candidates.Count == 0)
+                candidates = frames.Where(x => x.MatchesBlockName(blockName)
+                    && IsSameVariant(x, attributeSignature, definitionSignature, aspectRatio)).ToList();
             if (candidates.Count <= 1) return candidates.FirstOrDefault();
             var local = candidates.Where(x => !x.IsCompanyFrame).ToList();
             candidates.RemoveAll(candidate => candidate.IsCompanyFrame

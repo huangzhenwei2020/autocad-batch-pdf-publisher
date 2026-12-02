@@ -67,6 +67,11 @@ namespace BatchPdfPublisher.Services
 
             var path = FrameTemplatePaths.ExistingSnapshot(frame);
             if (path == null) throw new InvalidOperationException("此图框缺少可用模板，请先补齐登记图框。");
+            return FrameSnapshot(path, frame, scale);
+        }
+
+        internal static List<DetailPreviewPrimitive> FrameSnapshot(string path, FrameDefinition frame, int scale)
+        {
             using (var snapshot = ExternalCadLibrary.OpenDrawing(path))
             using (var read = snapshot.TransactionManager.StartOpenCloseTransaction())
             {

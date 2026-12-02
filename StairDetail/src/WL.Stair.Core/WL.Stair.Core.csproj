@@ -41,6 +41,7 @@
     <Compile Include="Calculation\StairProjectConstraintService.cs" />
     <Compile Include="Calculation\StairwellAxisResolver.cs" />
     <Compile Include="Domain\FlightSplitPreference.cs" />
+    <Compile Include="Domain\StairModelFloorBinding.cs" />
     <Compile Include="Domain\StairDefinition.cs" />
     <Compile Include="Domain\StairProjectDefinition.cs" />
     <Compile Include="Domain\StairRuleSet.cs" />

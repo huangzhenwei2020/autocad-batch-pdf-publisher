@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 
 namespace BatchPdfPublisher.Services
 {
@@ -12,6 +15,7 @@ namespace BatchPdfPublisher.Services
         public const string UserDataRootEnvironmentVariable = "WANLUO_USER_DATA_ROOT";
         private static readonly object MigrationLock = new object();
         private static bool _migrationChecked;
+        private static string _checkedFrameRoot;
         public static string PluginDirectory { get { return FindPluginDirectory(); } }
         public static string RootDirectory
         {
@@ -33,7 +37,8 @@ namespace BatchPdfPublisher.Services
         public static string LogsDirectory { get { return Ensure(Path.Combine(RootDirectory, "Logs")); } }
         public static string TemporaryDirectory { get { return Ensure(Path.Combine(RootDirectory, "Temp")); } }
         public static string OutputDirectory { get { return Ensure(Path.Combine(RootDirectory, "输出文件")); } }
-        public static string FrameTemplatesDirectory { get { return Ensure(Path.Combine(RootDirectory, "图框模板")); } }
+        public static string FrameTemplatesDirectory => Ensure(Path.Combine(FrameStorageRoot(), "图框模板"));
+        public static string CompanyFrameDirectory => Ensure(Path.Combine(FrameStorageRoot(), "公司图框库"));
 
         public static string SettingsFile(string fileName, params string[] legacyFileNames)
         {
@@ -60,12 +65,94 @@ namespace BatchPdfPublisher.Services
         {
             var root = RootDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var full = Path.GetFullPath(absolutePath);
+            var portable = Path.Combine(PluginDirectory, "用户配置文件") + Path.DirectorySeparatorChar;
+            if (full.StartsWith(portable, StringComparison.OrdinalIgnoreCase) &&
+                IsFrameStoragePath(full.Substring(portable.Length)))
+                return full.Substring(portable.Length);
             return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full.Substring(root.Length) : full;
         }
 
         public static string ResolveFromRoot(string path)
         {
-            return string.IsNullOrWhiteSpace(path) ? null : Path.IsPathRooted(path) ? path : Path.Combine(RootDirectory, path);
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            if (Path.IsPathRooted(path))
+            {
+                var legacy = RootDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                var full = Path.GetFullPath(path);
+                if (full.StartsWith(legacy, StringComparison.OrdinalIgnoreCase))
+                {
+                    var relative = full.Substring(legacy.Length);
+                    if (IsFrameStoragePath(relative)) return Path.Combine(FrameStorageRoot(), relative);
+                }
+                return path;
+            }
+            return Path.Combine(IsFrameStoragePath(path) ? FrameStorageRoot() : RootDirectory, path);
+        }
+
+        private static bool IsFrameStoragePath(string path)
+        {
+            var first = path.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, 2)[0];
+            return string.Equals(first, "图框模板", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(first, "公司图框库", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string FrameStorageRoot()
+        {
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(UserDataRootEnvironmentVariable)))
+                return RootDirectory;
+            return EnsureFrameStorageMigrated(RootDirectory, Path.Combine(PluginDirectory, "用户配置文件"));
+        }
+
+        private static string EnsureFrameStorageMigrated(string legacy, string portable)
+        {
+            if (PathsEqual(legacy, portable)) return portable;
+
+            lock (MigrationLock)
+            {
+                if (PathsEqual(_checkedFrameRoot ?? legacy, portable)) return portable;
+                var marker = Path.Combine(portable, ".frame-storage-v1");
+                if (!File.Exists(marker))
+                {
+                    string key;
+                    using (var sha = SHA256.Create())
+                        key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(portable.ToUpperInvariant()))).Replace("-", "");
+                    using (var gate = new Mutex(false, "WanLuoFrameStorage-" + key))
+                    {
+                        try
+                        {
+                            if (!gate.WaitOne(TimeSpan.FromSeconds(30))) throw new IOException("图框模板正在迁移，请稍后重试。");
+                        }
+                        catch (AbandonedMutexException) { }
+                        try
+                        {
+                            if (!File.Exists(marker))
+                            {
+                                foreach (var name in new[] { "图框模板", "公司图框库" })
+                                    CopyFrameStorage(Path.Combine(legacy, name), Path.Combine(portable, name));
+                                File.WriteAllText(Path.Combine(Ensure(portable), Path.GetFileName(marker)), "1");
+                            }
+                        }
+                        finally { gate.ReleaseMutex(); }
+                    }
+                }
+                _checkedFrameRoot = portable;
+                return portable;
+            }
+        }
+
+        private static void CopyFrameStorage(string source, string target)
+        {
+            if (!Directory.Exists(source)) return;
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            {
+                if (Path.GetFileName(file).Equals(".write.lock", StringComparison.OrdinalIgnoreCase)) continue;
+                var destination = Path.Combine(target, file.Substring(source.Length + 1));
+                if (File.Exists(destination)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try { File.Copy(file, temporary); File.Move(temporary, destination); }
+                finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            }
         }
 
         private static string FindPluginDirectory()
@@ -93,7 +180,7 @@ namespace BatchPdfPublisher.Services
                 if (PathsEqual(sourceRoot, targetRoot) || !Directory.Exists(sourceRoot)) return;
                 MergeDirectory(sourceRoot, targetRoot, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    "运行文件", "Logs", "Temp"
+                    "运行文件", "Logs", "Temp", "图框模板", "公司图框库", ".frame-storage-v1"
                 });
             }
         }

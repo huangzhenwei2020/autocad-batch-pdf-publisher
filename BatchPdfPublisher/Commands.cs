@@ -164,6 +164,9 @@ namespace BatchPdfPublisher
             Application.ShowModelessWindow(new BppFrameCreationWindow(document, null));
         }
 
+        [CommandMethod("WLPROJECT", CommandFlags.Session)]
+        public void OpenProjectWorkspace() => ProjectWorkspaceCad.Show();
+
         [CommandMethod("WLDYLayout")]
         [CommandMethod("DYPB")]
         public void OpenDetailLayout()
@@ -1149,9 +1152,7 @@ namespace BatchPdfPublisher
         {
             var document = Application.DocumentManager.MdiActiveDocument;
             if (document == null) return;
-            var result = document.Editor.GetEntity(new PromptEntityOptions("\n请选择要登记的图框图块: "));
-            if (result.Status != PromptStatus.OK) return;
-            new FrameRegistrationService().Register(document, result.ObjectId);
+            new FrameRegistrationService().PickAndRegister(document);
         }
     }
 }

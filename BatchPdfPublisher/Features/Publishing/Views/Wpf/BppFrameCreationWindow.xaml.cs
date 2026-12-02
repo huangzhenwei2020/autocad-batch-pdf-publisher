@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using Autodesk.AutoCAD.ApplicationServices;
 using BatchPdfPublisher.Models;
@@ -11,6 +13,16 @@ using AcColor = Autodesk.AutoCAD.Colors.Color;
 
 namespace BatchPdfPublisher.Views
 {
+    public sealed class MissingFrameLayoutRangeVisibility : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+            value is FrameDefinition frame && !FrameLayoutRangeService.HasValidRange(frame)
+                ? Visibility.Visible : Visibility.Collapsed;
+
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+            Binding.DoNothing;
+    }
+
     public partial class BppFrameCreationWindow : BppCadWindow
     {
         private readonly Action _refresh;
@@ -19,11 +31,12 @@ namespace BatchPdfPublisher.Views
         private readonly Dictionary<string, string> _settings;
         private static string SettingsPath => UserDataPaths.SettingsFile("frame-creation.settings", "BatchPdfPublisher.frame-creation.settings");
 
-        public BppFrameCreationWindow(Document document, Action refresh)
+        public BppFrameCreationWindow(Document document, Action refresh, bool showRegistered = false)
         {
             _refresh = refresh;
             BindDocument(document);
             InitializeComponent();
+            InitializeFramePreview();
             _settings = BppSettings.Read(SettingsPath);
             Paper.ItemsSource = new[]
             {
@@ -78,6 +91,7 @@ namespace BatchPdfPublisher.Views
             else if (short.TryParse(Value("ColorIndex", "7"), out var index))
                 _color = AcColor.FromColorIndex(Autodesk.AutoCAD.Colors.ColorMethod.ByAci, index);
             ReloadFrames();
+            FrameTabs.SelectedIndex = showRegistered ? 1 : 0;
             ColorName.Text = _color.ToString();
             _loading = false;
             RefreshPreview();
@@ -125,6 +139,9 @@ namespace BatchPdfPublisher.Views
         private void Size_LostFocus(object sender, KeyboardFocusChangedEventArgs e) => RefreshPreview();
         private void RefreshPreview()
         {
+            if (FrameTabs.SelectedIndex != 0)
+                return;
+            ShowNewFrameGeometry();
             try
             {
                 var size = PaperSize;
@@ -165,10 +182,17 @@ namespace BatchPdfPublisher.Views
                 ShowFrames(Frames.SelectedItem as FrameDefinition);
         }
 
+        private void FrameSearch_Changed(object sender, TextChangedEventArgs e)
+        {
+            if (!_loading) ShowFrames(Frames.SelectedItem as FrameDefinition);
+        }
+
         private void ShowFrames(FrameDefinition selected)
         {
             var company = (FrameSource.SelectedItem as ComboBoxItem)?.Tag as string;
-            var frames = _insertionFrames.Where(frame => company == null || (frame.CompanyName ?? string.Empty) == company).ToList();
+            var query = FrameSearch.Text.Trim();
+            var frames = _insertionFrames.Where(frame => (company == null || (frame.CompanyName ?? string.Empty) == company)
+                && (query.Length == 0 || (frame.SelectionName + " " + frame.Note).IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToList();
             Frames.ItemsSource = frames;
             var id = selected?.RegistrationId ?? Value("InsertFrameId", string.Empty);
             var block = selected?.BlockName ?? Value("InsertFrameBlock", string.Empty);
@@ -179,7 +203,85 @@ namespace BatchPdfPublisher.Views
         private void Frame_Changed(object sender, SelectionChangedEventArgs e)
         {
             var frame = Frames.SelectedItem as FrameDefinition;
-            FrameInfo.Text = frame == null ? "请选择已登记图框" : frame.SelectionName + "\n" + frame.Note + "\n" + FrameLayoutRangeService.Describe(frame);
+            EditRegistrationButton.IsEnabled = frame != null;
+            if (FrameTabs.SelectedIndex == 1)
+                QueueRegisteredPreview();
+        }
+
+        private void PickRegistration_Click(object sender, RoutedEventArgs e) =>
+            Execute(() => new FrameRegistrationService().PickAndRegister(SourceDocument));
+
+        private void Company_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(Frames.SelectedItem is FrameDefinition frame) || frame.IsCompanyFrame)
+            {
+                MessageBox.Show(this, "请选择需要转存的本项目图框。", Title);
+                return;
+            }
+            Execute(() =>
+            {
+                var dialog = new BppCompanyFrameWindow(frame, new PublishPlanStore().LoadFrames());
+                Autodesk.AutoCAD.ApplicationServices.Application.ShowModalWindow(dialog);
+            });
+        }
+
+        private void SaveLibrary_Click(object sender, RoutedEventArgs e) => Execute(() =>
+        {
+            var store = new PublishPlanStore();
+            store.SaveFrames(store.LoadFrames());
+        });
+
+        private void DeleteRegistration_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(Frames.SelectedItem is FrameDefinition frame))
+                return;
+            var scope = frame.IsCompanyFrame ? "公司「" + frame.CompanyName + "」的共用登记" : "本项目登记";
+            if (MessageBox.Show(this, "删除「" + frame.SelectionName + "」的" + scope + "？",
+                "删除图框登记", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            Execute(() =>
+            {
+                var store = new PublishPlanStore();
+                if (frame.IsCompanyFrame)
+                {
+                    store.DeleteCompanyFrameRegistration(frame);
+                    return;
+                }
+                var frames = store.LoadFrames();
+                var saved = frames.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(frame.RegistrationId)
+                    ? string.Equals(candidate.RegistrationId, frame.RegistrationId, StringComparison.OrdinalIgnoreCase)
+                    : PublishPlanStore.SameFrameVariant(candidate, frame) && candidate.Note == frame.Note);
+                if (saved == null) throw new InvalidOperationException("该登记已在其他窗口调整，请刷新后重试。");
+                frames.Remove(saved);
+                store.SaveFrames(frames);
+                if (!FrameTemplateStore.DeleteIfUnused(saved, frames, out var error))
+                    throw new InvalidOperationException("登记已删除，模板文件保留：" + error);
+            });
+        }
+
+        private void OpenTemplateFolder_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var frame = Frames.SelectedItem as FrameDefinition;
+                var path = FrameTemplatePaths.ExistingSnapshot(frame);
+                var folder = path != null ? System.IO.Path.GetDirectoryName(path)
+                    : frame?.IsCompanyFrame == true ? UserDataPaths.CompanyFrameDirectory : UserDataPaths.FrameTemplatesDirectory;
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+            }
+            catch (Exception error) { MessageBox.Show(this, error.Message, Title); }
+        }
+
+        private void EditRegistration_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(Frames.SelectedItem is FrameDefinition frame))
+                return;
+            if (frame.IsCompanyFrame && MessageBox.Show(this,
+                "此修改会更新「" + frame.CompanyName + "」的共用图框登记，使用此图框的项目都会读到新设置。继续吗？",
+                "修改公司图框登记", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            Execute(() => new FrameRegistrationService().EditRegistration(SourceDocument, frame, updateCompany: frame.IsCompanyFrame));
         }
 
         private double Positive(string text, string name)
@@ -197,6 +299,7 @@ namespace BatchPdfPublisher.Views
                 RunCad(action, () =>
                 {
                     ReloadFrames();
+                    RefreshPreview();
                     _refresh?.Invoke();
                 });
             }
@@ -257,6 +360,7 @@ namespace BatchPdfPublisher.Views
 
                     if (register && !new FrameRegistrationService().RegisterCreated(SourceDocument, id, remark, out var registrationError))
                         throw new InvalidOperationException(registrationError);
+                    CaptureNewFrame(new[] { id });
                 });
             }
             catch (Exception error)

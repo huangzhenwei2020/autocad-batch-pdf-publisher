@@ -61,6 +61,8 @@
     <Compile Include="..\Shared\BuildingModel\CadPlanUnderlay.cs" />
     <Compile Include="..\Shared\BuildingModel\BuildingModelProjectWorkflow.cs" />
     <Compile Include="..\Shared\BuildingModel\BuildingModelCatalog.cs" />
+    <Compile Include="..\Shared\BuildingModel\BuildingModelCatalog.Subprojects.cs" />
+    <Compile Include="..\Shared\BuildingModel\BuildingModelCatalog.ProjectDrawingWorkspace.cs" />
     <EmbeddedResource Include="..\BuildingModelStudio.AvaloniaProbe\Resources\Icons\file-plus.png;..\BuildingModelStudio.AvaloniaProbe\Resources\Icons\folder-open.png;..\BuildingModelStudio.AvaloniaProbe\Resources\Icons\save.png;..\BuildingModelStudio.AvaloniaProbe\Resources\Icons\copy.png;..\BuildingModelStudio.AvaloniaProbe\Resources\Icons\rotate-ccw.png">
       <LogicalName>WanLuo.ModelManager.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
@@ -109,6 +111,7 @@
     <Page Include="Features\Publishing\Views\Wpf\*.xaml" />
     <Page Include="Features\BuildingModel\Views\BuildingModelChoiceWindow.xaml" />
     <Page Include="Features\BuildingModel\Views\BuildingModelBatchWindow.xaml" />
+    <Page Include="Features\Projects\Views\ProjectWorkspaceWindow.xaml" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\Resources\Ribbon\ios-icons.png">

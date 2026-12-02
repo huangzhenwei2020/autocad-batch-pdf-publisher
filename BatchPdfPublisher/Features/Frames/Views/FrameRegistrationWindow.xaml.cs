@@ -20,6 +20,7 @@ namespace BatchPdfPublisher.Views
         private readonly string _definitionSignature;
         private readonly double _referenceAspectRatio;
         private readonly Func<FrameProjectScanReport> _projectScanner;
+        private readonly Action<string> _validateRename;
         private FrameProjectScanReport _projectScan;
         public List<FrameProjectScanIssue> RequestedIssues { get; } = new List<FrameProjectScanIssue>();
         public bool OpenAllRequested { get; private set; }
@@ -29,7 +30,7 @@ namespace BatchPdfPublisher.Views
 
         public FrameRegistrationWindow(string blockName, FrameSizeGuess guess, IDictionary<string, string> attributeValues, FrameDefinition existing = null,
             string attributeTagSignature = null, string definitionSignature = null, double referenceAspectRatio = 0d,
-            Func<FrameProjectScanReport> projectScanner = null)
+            Func<FrameProjectScanReport> projectScanner = null, Action<string> validateRename = null)
         {
             InitializeComponent();
             Loaded += (sender, args) => FitToCurrentScreen();
@@ -38,8 +39,10 @@ namespace BatchPdfPublisher.Views
             _definitionSignature = definitionSignature;
             _referenceAspectRatio = referenceAspectRatio;
             _projectScanner = projectScanner;
+            _validateRename = validateRename;
             _attributeValues = attributeValues ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             BlockNameBox.Text = blockName;
+            BlockNameBox.IsReadOnly = existing == null;
             var detectedAttributes = _attributeValues.Count == 0
                 ? "未检测到属性标签；可在右侧选择“不读取”并手工填写。"
                 : "检测到属性：" + string.Join("；", _attributeValues.Select(x => x.Key + " = " + (string.IsNullOrWhiteSpace(x.Value) ? "（空）" : x.Value.Trim())));
@@ -61,7 +64,7 @@ namespace BatchPdfPublisher.Views
             SelectComboByText(OrientationBox, PaperSizeCatalog.DefaultOrientation(existing?.PaperSize ?? guess.PaperSize));
             OrientationBox.IsEnabled = false;
             NoteBox.Text = existing?.Note ?? string.Empty;
-            PickLayoutRangeBox.IsChecked = existing == null || !FrameLayoutRangeService.HasValidRange(existing);
+            PickLayoutRangeBox.IsChecked = existing == null;
             LayoutRangeText.Text = "当前登记：" + FrameLayoutRangeService.Describe(existing) + "。范围按图框 1:1 纸面毫米保存，供大样和门窗排版共用。";
 
             if (existing == null)
@@ -91,6 +94,16 @@ namespace BatchPdfPublisher.Views
                 PrintScaleValueBox.Text = string.IsNullOrWhiteSpace(existing.DefaultPrintScale) ? guess.PrintScale : existing.DefaultPrintScale;
                 PageNumberValueBox.Text = existing.DefaultPageNumber ?? string.Empty;
                 Title = "修改图框登记";
+                ProjectScanText.Text = "需要核对其他 DWG 中的同名图块时，点击「扫描工程 CAD」。";
+                if (existing.IsCompanyFrame)
+                {
+                    Title = "修改公司图框登记 · " + existing.CompanyName;
+                    foreach (var box in new[] { BuildingValueBox, SheetNumberValueBox, SheetNameValueBox, PageNumberValueBox })
+                    {
+                        box.IsReadOnly = true;
+                        box.ToolTip = "此项由各项目填写，公司图框只共用属性标签。";
+                    }
+                }
             }
         }
 
@@ -113,7 +126,24 @@ namespace BatchPdfPublisher.Views
 
         private void Save_Click(object sender, RoutedEventArgs e)
         {
-            if (_projectScanner != null && _projectScan == null) RunProjectScan();
+            var blockName = BlockNameBox.Text.Trim();
+            if (_existing != null && !string.Equals(blockName, _existing.BlockName, StringComparison.Ordinal))
+            {
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(blockName) || blockName.StartsWith("WL_FRAME_", StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("请输入自定义图块名称。WL_FRAME_ 是公司图框的系统前缀。");
+                    _validateRename?.Invoke(blockName);
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(this, error.Message, "修改图框登记", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    BlockNameBox.Focus();
+                    return;
+                }
+            }
+            if (_existing == null && _projectScanner != null && _projectScan == null)
+                RunProjectScan(showResults: false);
             if (_projectScan != null && _projectScan.Issues.Count > 0)
             {
                 ShowIssueWindow(_projectScan);
@@ -131,7 +161,8 @@ namespace BatchPdfPublisher.Views
             Definition = new FrameDefinition
             {
                 RegistrationId = string.IsNullOrWhiteSpace(_existing?.RegistrationId) ? Guid.NewGuid().ToString("N") : _existing.RegistrationId,
-                BlockName = BlockNameBox.Text,
+                BlockName = blockName,
+                PreviousBlockNames = _existing?.PreviousBlockNames,
                 TemplateRelativePath = _existing?.TemplateRelativePath,
                 TemplateSourceDrawingPath = _existing?.TemplateSourceDrawingPath,
                 AttributeTagSignature = _attributeTagSignature ?? _existing?.AttributeTagSignature,
@@ -157,12 +188,14 @@ namespace BatchPdfPublisher.Views
                 LayoutTopMargin = _existing?.LayoutTopMargin ?? 0d,
                 LayoutBottomMargin = _existing?.LayoutBottomMargin ?? 0d
             };
+            Definition.IsCompanyFrame = _existing?.IsCompanyFrame == true;
+            Definition.CompanyName = _existing?.CompanyName;
             DialogResult = true;
         }
 
         private void ScanProject_Click(object sender, RoutedEventArgs e) => RunProjectScan();
 
-        private void RunProjectScan()
+        private void RunProjectScan(bool showResults = true)
         {
             if (_projectScanner == null) return;
             ProjectScanText.Text = "正在扫描工程 CAD，请稍候……";
@@ -170,9 +203,9 @@ namespace BatchPdfPublisher.Views
             {
                 _projectScan = _projectScanner();
                 ProjectScanText.Text = _projectScan.Summary;
-                if (_projectScan.Issues.Count > 0)
+                if (showResults && _projectScan.Issues.Count > 0)
                     ShowIssueWindow(_projectScan);
-                else if (_projectScan.Failures.Count > 0)
+                else if (showResults && _projectScan.Failures.Count > 0)
                     MessageBox.Show("重复 TAG 检查未发现问题，但以下 CAD 读取失败：\r\n\r\n" + string.Join("\r\n", _projectScan.Failures.Take(20)), "工程图框检查未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             catch (Exception exception)

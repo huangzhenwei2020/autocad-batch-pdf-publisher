@@ -78,7 +78,7 @@ namespace BatchPdfPublisher.Services
                     images.Add(FeatureIds[index], Rasterize(image, 32));
                     SmallImages.Add(FeatureIds[index], Rasterize(image, 16));
                 }
-                foreach (var id in new[] { "building_export", "building_place_view", "building_opening_types", "building_open_studio", "line_correction", "dimension_edit", "external_cad_library" })
+                foreach (var id in new[] { "building_export", "building_place_view", "building_opening_types", "building_open_studio", "line_correction", "dimension_edit", "external_cad_library", "project_management" })
                 {
                     var icon = CreateBuildingIcon(id);
                     ScaledImages.Add(id, icon);
@@ -129,7 +129,11 @@ namespace BatchPdfPublisher.Services
                 drawing.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)), null,
                     new Rect(3.5, 3.5, 25, 10), 5, 5);
                 var white = new Pen(Brushes.White, 1.8) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-                if (id == "external_cad_library")
+                if (id == "project_management")
+                {
+                    DrawPath(drawing, white, "M 6,24 L 6,9 12,9 15,12 26,12 26,24 Z M 10,16 L 22,16 M 10,20 L 18,20");
+                }
+                else if (id == "external_cad_library")
                 {
                     DrawPath(drawing, white, "M 6,23 L 6,10 13,10 15,12 25,12 25,14 M 6,23 L 9,15 27,15 24,25 8,25 Z");
                     DrawPath(drawing, white, "M 13,20 L 17,17.5 21,20 17,22.5 Z");

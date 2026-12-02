@@ -175,7 +175,7 @@ namespace BatchPdfPublisher.Services
                 var frameLayer = DraftingStandardService.EnsureFrameLayer(database, transaction);
                 var definition = (BlockTableRecord)transaction.GetObject(definitionId, OpenMode.ForRead);
                 var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
-                anchor.ReferenceId = AddFrame(space, transaction, definition, definitionId, frame, point.Value, scale, frameLayer, 1);
+                anchor.ReferenceId = AddFrame(space, transaction, definition, definitionId, frame, point.Value, scale, frameLayer, 1, includePaperLabel: false);
                 transaction.Commit();
             }
             return anchor;
@@ -485,7 +485,7 @@ namespace BatchPdfPublisher.Services
             }
         }
 
-        internal static ObjectId AddFrame(BlockTableRecord space, Transaction transaction, BlockTableRecord definition, ObjectId definitionId, FrameDefinition frame, Point3d origin, int scale, ObjectId layer, int page, double units = 1d, string sheetName = null)
+        internal static ObjectId AddFrame(BlockTableRecord space, Transaction transaction, BlockTableRecord definition, ObjectId definitionId, FrameDefinition frame, Point3d origin, int scale, ObjectId layer, int page, double units = 1d, string sheetName = null, bool includePaperLabel = true)
         {
             var placement = FrameBlockPlacementService.Measure(definition, transaction, frame, scale);
             placement.Factor *= units;
@@ -512,6 +512,9 @@ namespace BatchPdfPublisher.Services
                 reference.AttributeCollection.AppendAttribute(attribute);
                 transaction.AddNewlyCreatedDBObject(attribute, true);
             }
+            if (includePaperLabel)
+                FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
+                    origin, placement.DefinitionWidth * placement.Factor, placement.DefinitionHeight * placement.Factor);
             return reference.ObjectId;
         }
 

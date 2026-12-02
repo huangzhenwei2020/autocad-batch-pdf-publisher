@@ -43,7 +43,14 @@ namespace BatchPdfPublisher.Services
             {
                 DraftingStandardService.EnsureAll(document.Database, tr);
                 var space = (BlockTableRecord)tr.GetObject(document.Database.CurrentSpaceId, OpenMode.ForWrite);
-                var poly = Rectangle(point.Value, width, height); poly.Layer = DraftingStandardService.GetLayerName(DraftingStandardProfile.FrameKey); space.AppendEntity(poly); tr.AddNewlyCreatedDBObject(poly, true); tr.Commit();
+                var poly = Rectangle(point.Value, width, height);
+                poly.Layer = DraftingStandardService.GetLayerName(DraftingStandardProfile.FrameKey);
+                space.AppendEntity(poly);
+                tr.AddNewlyCreatedDBObject(poly, true);
+                if (PaperSizeCatalog.TryIdentify(width, height, out var paper, out var extension, out _))
+                    FramePaperSizeLabel.Append(space, tr, FramePaperSizeLabel.Format(paper, extension),
+                        new Point3d(point.Value.X, point.Value.Y, poly.Elevation), width, height);
+                tr.Commit();
             }
             return true;
         }
@@ -97,6 +104,8 @@ namespace BatchPdfPublisher.Services
                     transaction.AddNewlyCreatedDBObject(attribute, true);
                 }
 
+                FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
+                    point.Value, placement.DefinitionWidth * placement.Factor, placement.DefinitionHeight * placement.Factor);
                 transaction.Commit();
             }
             LogInsertion("frame=" + frame.BlockName + " scale=1:" + drawingScale + " templateMs=" + templateMilliseconds + " insertMs=" + insertionTiming.ElapsedMilliseconds + " drawing=" + (document.Database.Filename ?? string.Empty));
@@ -132,6 +141,7 @@ namespace BatchPdfPublisher.Services
             var selection = editor.GetSelection(new PromptSelectionOptions { MessageForAdding = "\n请选择用于生成图框的对象: " });
             if (selection.Status != PromptStatus.OK || selection.Value.Count == 0) { error = "没有选择对象，已取消创建图框。"; return null; }
             Extents3d extents;
+            var ids = new ObjectIdCollection();
             try
             {
                 extents = new Extents3d();
@@ -142,7 +152,8 @@ namespace BatchPdfPublisher.Services
                     {
                         if (selected == null) continue;
                         var entity = tr.GetObject(selected.ObjectId, OpenMode.ForRead) as Entity;
-                        if (entity == null) continue;
+                        if (entity == null || FramePaperSizeLabel.IsLabel(entity)) continue;
+                        ids.Add(entity.ObjectId);
                         if (first) { extents = entity.GeometricExtents; first = false; } else extents.AddExtents(entity.GeometricExtents);
                     }
                     tr.Commit();
@@ -171,7 +182,6 @@ namespace BatchPdfPublisher.Services
                     return null;
                 }
                 var record = new BlockTableRecord { Name = name, Origin = Point3d.Origin }; var recordId = blocks.Add(record); tr.AddNewlyCreatedDBObject(record, true);
-                var ids = new ObjectIdCollection(); foreach (SelectedObject selected in selection.Value) if (selected != null) ids.Add(selected.ObjectId);
                 var mapping = new IdMapping(); document.Database.DeepCloneObjects(ids, recordId, mapping, false);
                 var move = Matrix3d.Displacement(new Vector3d(-extents.MinPoint.X, -extents.MinPoint.Y, -extents.MinPoint.Z));
                 foreach (ObjectId id in record) { var entity = tr.GetObject(id, OpenMode.ForWrite) as Entity; if (entity != null) entity.TransformBy(move); }
@@ -182,12 +192,12 @@ namespace BatchPdfPublisher.Services
                     var definition = tr.GetObject(id, OpenMode.ForRead) as AttributeDefinition; if (definition == null || definition.Constant) continue;
                     var attribute = new AttributeReference(); attribute.SetAttributeFromBlock(definition, reference.BlockTransform); attribute.Layer = DraftingStandardService.GetLayerName(DraftingStandardProfile.FrameKey); attribute.TextString = string.IsNullOrWhiteSpace(definition.TextString) || definition.TextString.StartsWith("<", StringComparison.Ordinal) ? definition.Tag : definition.TextString; reference.AttributeCollection.AppendAttribute(attribute); tr.AddNewlyCreatedDBObject(attribute, true);
                 }
-                foreach (SelectedObject selected in selection.Value)
+                foreach (ObjectId id in ids)
                 {
-                    if (selected == null) continue;
-                    var original = tr.GetObject(selected.ObjectId, OpenMode.ForWrite, false) as Entity;
+                    var original = tr.GetObject(id, OpenMode.ForWrite, false) as Entity;
                     if (original != null && !original.IsErased) original.Erase();
                 }
+                FramePaperSizeLabel.Append(space, tr, paperDisplay, extents.MinPoint, actualWidth, actualHeight, reuseExisting: true);
                 createdReferenceId = reference.ObjectId;
                 tr.Commit(); return name;
             }

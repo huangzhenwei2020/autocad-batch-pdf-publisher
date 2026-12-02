@@ -128,6 +128,19 @@ namespace BatchPdfPublisher.Views
             RefreshProjects();
         }
 
+        private void Subprojects_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(Projects.SelectedItem is ProjectProfile project))
+                return;
+            try
+            {
+                var window = new BppSubprojectWindow(_viewModel.GetProjectFolder(project), project) { Owner = this };
+                if (window.ShowDialog() == true)
+                    Status.Text = "已保存子项目与正式模型绑定。";
+            }
+            catch (Exception error) { Status.Text = "无法打开子项目管理：" + error.Message; }
+        }
+
         private void Delete_Click(object sender, RoutedEventArgs e)
         {
             if (!(Projects.SelectedItem is ProjectProfile project))

@@ -14,11 +14,14 @@
     <Resource Include="Resources/Icons/*.png" />
     <Content Include="Resources/Icons/LUCIDE-LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Page Include="../Shared/UI/WorkbenchTheme.xaml" Link="WorkbenchTheme.xaml" />
+    <Page Include="../BatchPdfPublisher/Features/Projects/Views/ProjectWorkspaceWindow.xaml" Link="ProjectWorkspaceWindow.xaml" />
+    <Compile Include="../BatchPdfPublisher/Features/Projects/Views/ProjectWorkspaceWindow*.cs" Link="Shared/%(Filename)%(Extension)" />
     <ProjectReference Include="../BuildingModel.Core/BuildingModel.Core.csproj" />
     <ProjectReference Include="../StairDetail/src/WL.Stair.Core/WL.Stair.Core.Net8.csproj" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
     <Compile Include="../StairDetail/src/WL.Stair.Cad2022/StairEditorPage.cs" Link="Shared/StairEditorPage.cs" />
     <Compile Include="../StairDetail/src/WL.Stair.Cad2022/StairProjectStorage.cs" Link="Shared/StairProjectStorage.cs" />
+    <Compile Include="../StairDetail/src/WL.Stair.Cad2022/StairModelFloorWindow.cs" Link="Shared/StairModelFloorWindow.cs" />
     <Compile Include="../StairDetail/src/WL.Stair.CadShared/StairEditorPreview.cs" Link="Shared/StairEditorPreview.cs" />
     <Compile Include="../StairDetail/src/WL.Stair.CadShared/WanluoDataPaths.cs" Link="Shared/StairDataPaths.cs" />
     <Compile Include="../StairDetail/src/WL.Stair.CadShared/JsonDataSerializer.cs" Link="Shared/StairJsonDataSerializer.cs" />

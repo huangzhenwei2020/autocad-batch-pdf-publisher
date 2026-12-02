@@ -51,6 +51,8 @@ namespace WL.Stair.Core.Domain
 
         public string StairNumber { get; set; }
 
+        public StairModelFloorBinding ModelBinding { get; set; }
+
         public StairUseCategory StairCategory { get; set; }
 
         public int DrawingScale { get; set; }

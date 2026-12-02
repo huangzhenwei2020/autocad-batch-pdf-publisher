@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using WL.Stair.CadShared;
 using WL.Stair.Core.Domain;
 
@@ -102,6 +104,12 @@ namespace WL.Stair.Cad2022
             BindToActiveProject(project);
             lock (FileSync)
             {
+                if (project.ModelBinding != null)
+                {
+                    var path = BoundStairPath(project.ModelBinding.SubprojectId, project.StairNumber);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    WriteAtomically(path, _serializer.Serialize(project));
+                }
                 var directory = Path.GetDirectoryName(FilePath);
                 if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
 
@@ -120,6 +128,39 @@ namespace WL.Stair.Cad2022
                 {
                     if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
                 }
+            }
+        }
+
+        internal List<string> BoundStairNumbers(string subprojectId)
+        {
+            if (!Guid.TryParseExact(subprojectId, "N", out _)) return new List<string>();
+            var folder = Path.Combine(Path.GetDirectoryName(FilePath), "楼栋楼梯", subprojectId);
+            if (!Directory.Exists(folder)) return new List<string>();
+            return Directory.EnumerateFiles(folder, "*.json")
+                .Select(path => _serializer.Deserialize<StairProjectDefinition>(File.ReadAllText(path)))
+                .Where(project => project?.ModelBinding?.SubprojectId == subprojectId)
+                .Select(project => project.StairNumber).OrderBy(number => number, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        internal StairProjectDefinition LoadBoundStair(string subprojectId, string number)
+        {
+            var path = BoundStairPath(subprojectId, number);
+            if (!File.Exists(path)) return null;
+            var project = _serializer.Deserialize<StairProjectDefinition>(File.ReadAllText(path));
+            if (project?.ModelBinding?.SubprojectId != subprojectId ||
+                !string.Equals(project.StairNumber, number, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("保存的楼梯编号与楼栋不匹配。");
+            return BindToActiveProject(project);
+        }
+
+        private string BoundStairPath(string subprojectId, string number)
+        {
+            if (!Guid.TryParseExact(subprojectId, "N", out _) || string.IsNullOrWhiteSpace(number))
+                throw new ArgumentException("请选择子项目，并填写楼梯编号。");
+            using (var sha = SHA256.Create())
+            {
+                var key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(number.Trim().ToUpperInvariant()))).Replace("-", "");
+                return Path.Combine(Path.GetDirectoryName(FilePath), "楼栋楼梯", subprojectId, key + ".json");
             }
         }
 
@@ -151,6 +192,7 @@ namespace WL.Stair.Cad2022
                 // CAD handles, cropped plan caches and their source drawings are
                 // project-local evidence, not reusable stair parameters.
                 copy.PlanSources = new List<StairPlanSourceDefinition>();
+                copy.ModelBinding = null;
                 WriteAtomically(SchemePath(schemeName), _serializer.Serialize(copy));
             }
         }

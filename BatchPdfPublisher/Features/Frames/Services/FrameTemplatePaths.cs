@@ -25,12 +25,12 @@ namespace BatchPdfPublisher.Services
             foreach (var project in projects ?? new ProjectProfile[0])
             foreach (var frame in project.Frames ?? new List<FrameDefinition>())
             {
-                var source = UserDataPaths.ResolveFromRoot(frame.TemplateRelativePath);
-                if (string.IsNullOrWhiteSpace(source) || !File.Exists(source)) continue;
-                var destination = ReadablePath(project.Name, frame, source);
-                if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase)) continue;
                 try
                 {
+                    var source = UserDataPaths.ResolveFromRoot(frame.TemplateRelativePath);
+                    if (string.IsNullOrWhiteSpace(source) || !File.Exists(source)) continue;
+                    var destination = ReadablePath(project.Name, frame, source);
+                    if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase)) continue;
                     Directory.CreateDirectory(Path.GetDirectoryName(destination));
                     if (!File.Exists(destination)) File.Move(source, destination); else File.Delete(source);
                     frame.TemplateRelativePath = UserDataPaths.RelativeToRoot(destination); changed = true;

@@ -42,7 +42,7 @@
                 <TextBlock x:Name="VersionLabel" Foreground="{StaticResource BppMuted}" Margin="0,0,20,0" />
                 <ComboBox x:Name="ProjectsBox" Width="220" DisplayMemberPath="Name" ItemsSource="{Binding Projects}" SelectedItem="{Binding SelectedProject}" ToolTip="当前项目" />
                 <Button Content="项目管理" local:BppIcons.Kind="Folder" Click="ProjectManager_Click" />
-                <Button Content="图框登记" local:BppIcons.Kind="Frame" Click="FrameManager_Click" />
+                <Button Content="创建／插入图框" local:BppIcons.Kind="Frame" Click="FrameManager_Click" />
                 <Button Content="插入目录" local:BppIcons.Kind="List" Click="Catalog_Click" />
                 <Button Content="存入工程" local:BppIcons.Kind="Save" Click="SaveCad_Click" />
             </WrapPanel>

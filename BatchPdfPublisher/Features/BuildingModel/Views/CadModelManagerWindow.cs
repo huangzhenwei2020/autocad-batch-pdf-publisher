@@ -19,10 +19,12 @@ namespace BatchPdfPublisher.Views
             SelectionMode=DataGridSelectionMode.Single,SelectionUnit=DataGridSelectionUnit.FullRow};
         public readonly TextBox Search=new TextBox {Height=34,VerticalContentAlignment=VerticalAlignment.Center};
         public readonly ComboBox Scope=new ComboBox {ItemsSource=new[]{"全部模型","当前 CAD 图纸"},SelectedIndex=0,MinWidth=160};
+        public readonly ComboBox Subprojects = new ComboBox { DisplayMemberPath = nameof(BuildingSubproject.DisplayName),
+            SelectedValuePath = nameof(BuildingSubproject.Id), MinWidth = 132, MaxWidth = 230 };
         public readonly TextBlock Status=new TextBlock {TextWrapping=TextWrapping.Wrap};
         public readonly Button Open,Save,SaveAs;
         private readonly Grid _root;
-        private readonly TextBlock _detail=new TextBlock {TextWrapping=TextWrapping.Wrap};
+        private readonly TextBlock _detail=new TextBlock {TextTrimming=TextTrimming.CharacterEllipsis};
         private readonly string _project,_fingerprint;
         private readonly Func<string> _current;
         private readonly Func<Window,string,BuildingModelCatalogEntry,Task<string>> _action;
@@ -40,7 +42,7 @@ namespace BatchPdfPublisher.Views
             _root=new Grid {Margin=new Thickness(18),Background=Background};
             foreach(var h in new[]{GridLength.Auto,GridLength.Auto,GridLength.Auto,new GridLength(1,GridUnitType.Star),GridLength.Auto,GridLength.Auto})
                 _root.RowDefinitions.Add(new RowDefinition {Height=h});
-            _root.Children.Add(new TextBlock {Text="模型管理",FontSize=22,FontWeight=FontWeights.SemiBold});
+            _root.Children.Add(new TextBlock {Text="模型管理 · "+Path.GetFileName(project.TrimEnd(Path.DirectorySeparatorChar)),FontSize=22,FontWeight=FontWeights.SemiBold});
             var toolbar=new WrapPanel {Margin=new Thickness(0,12,0,8)};
             Button Tool(string icon,string label,string op){var b=new Button {Content=ToolContent(icon,label),Height=36,Background=new SolidColorBrush(Color.FromRgb(32,54,74)),Foreground=Brushes.WhiteSmoke,
                 Padding=new Thickness(10,0,10,0),Margin=new Thickness(0,0,8,4),ToolTip=label};
@@ -48,8 +50,12 @@ namespace BatchPdfPublisher.Views
             Tool("file-plus","新建","New");Tool("folder-open","添加已有","Add");Open=Tool("folder-open","打开 / 切换","Open");Save=Tool("save","保存当前","Save");SaveAs=Tool("copy","另存当前","SaveAs");Tool("rotate-ccw","刷新","Refresh");
             Grid.SetRow(toolbar,1);_root.Children.Add(toolbar);
             var filters=new Grid {Margin=new Thickness(0,0,0,10)};filters.ColumnDefinitions.Add(new ColumnDefinition());filters.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
+            filters.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             Search.ToolTip="搜索模型名称";Search.Background=new SolidColorBrush(Color.FromRgb(32,54,74));Search.Foreground=Brushes.WhiteSmoke;
             filters.Children.Add(Search);Scope.Margin=new Thickness(10,0,0,0);Grid.SetColumn(Scope,1);filters.Children.Add(Scope);
+            Subprojects.Margin = new Thickness(10, 0, 0, 0);
+            Subprojects.ToolTip = "按当前工程的子项目选择正式模型";
+            Grid.SetColumn(Subprojects, 2); filters.Children.Add(Subprojects);
             Scope.IsEnabled=!string.IsNullOrWhiteSpace(fingerprint);Grid.SetRow(filters,2);_root.Children.Add(filters);
             foreach(var c in new[]{new[]{"模型名称","Name"},new[]{"楼层","Storeys"},new[]{"状态","Status"},new[]{"修改时间","ModifiedText"}})
                 Models.Columns.Add(new DataGridTextColumn {Header=c[0],Binding=new Binding(c[1]),Width=new DataGridLength(c[1]=="Name"?3:c[1]=="Storeys"?1:2,DataGridLengthUnitType.Star)});
@@ -68,6 +74,12 @@ namespace BatchPdfPublisher.Views
             var footer=new DockPanel();var close=new Button {Content="关闭",Background=new SolidColorBrush(Color.FromRgb(32,54,74)),Foreground=Brushes.WhiteSmoke,Padding=new Thickness(15,7,15,7),IsCancel=true};close.Click+=(s,e)=>Close();DockPanel.SetDock(close,Dock.Right);footer.Children.Add(close);footer.Children.Add(Status);
             Grid.SetRow(footer,5);_root.Children.Add(footer);Content=_root;
             Search.TextChanged+=(s,e)=>Filter();Scope.SelectionChanged+=(s,e)=>Filter();Models.SelectionChanged+=(s,e)=>Selection();
+            Subprojects.SelectionChanged += (s, e) =>
+            {
+                if (Subprojects.SelectedItem is BuildingSubproject row && row.Id.Length > 0)
+                    Scope.SelectedIndex = 0;
+                Filter();
+            };
             Models.MouseDoubleClick+=async(s,e)=>{if(Models.SelectedItem is BuildingModelCatalogEntry)await Run("Open");};
             Closing+=(s,e)=>{if(Busy)e.Cancel=true;};Refresh();
         }
@@ -101,13 +113,24 @@ namespace BatchPdfPublisher.Views
         }
         public void Refresh()
         {
-            try{_entries=BuildingModelCatalog.List(_project,_current());Filter();}
+            try
+            {
+                var selected = Subprojects.SelectedValue as string;
+                _entries = BuildingModelCatalog.List(_project, _current());
+                var choices = BuildingModelCatalog.Subprojects(_project, out _);
+                choices.Insert(0, new BuildingSubproject { Id = "", Name = "全部子项目" });
+                Subprojects.ItemsSource = choices;
+                Subprojects.SelectedValue = choices.Any(row => row.Id == selected) ? selected : "";
+                Filter();
+            }
             catch(Exception ex){Status.Text=ex.Message;}
         }
         private void Filter()
         {
             var previous=(Models.SelectedItem as BuildingModelCatalogEntry)?.ModelPath;var query=Search.Text.Trim();
+            var subprojectId = Subprojects.SelectedValue as string;
             var rows=_entries.Where(e=>(query.Length==0||e.Name.IndexOf(query,StringComparison.CurrentCultureIgnoreCase)>=0)
+                &&(string.IsNullOrEmpty(subprojectId)||e.Subproject?.Id==subprojectId)
                 &&(Scope.SelectedIndex!=1||BuildingModelCatalog.LinkedTo(e,_fingerprint))).ToList();
             Models.ItemsSource=rows;Models.SelectedItem=rows.FirstOrDefault(e=>e.ModelPath==previous)??rows.FirstOrDefault(e=>e.IsCurrent)??rows.FirstOrDefault();Selection();
         }
@@ -116,7 +139,12 @@ namespace BatchPdfPublisher.Views
             var entry=Models.SelectedItem as BuildingModelCatalogEntry;Open.IsEnabled=entry?.Available==true;
             var current=_entries.FirstOrDefault(e=>e.IsCurrent);Save.IsEnabled=current?.Available==true&&current.IsOpen;SaveAs.IsEnabled=current?.Available==true;
             Save.ToolTip=current?.IsOpen==true?"保存模型窗口里的最新修改":"模型未打开；磁盘文件已经保存";
-            _detail.Text=entry==null?"未找到模型":entry.ModelPath+(string.IsNullOrWhiteSpace(entry.DrawingText)?"":"\n关联图纸："+entry.DrawingText)+(entry.Error==null?"":"\n"+entry.Error);
+            var subproject = Subprojects.SelectedItem as BuildingSubproject;
+            _detail.Text=entry==null?(subproject?.Id.Length>0 && subproject.ModelId==null
+                ? "该子项目尚未绑定正式模型。可在项目管理中设置。" : "未找到模型")
+                : (entry.Subproject==null?"":"子项目："+entry.Subproject.DisplayName+" · ")
+                    +entry.ModelPath+(string.IsNullOrWhiteSpace(entry.DrawingText)?"":"\n关联图纸："+entry.DrawingText)+(entry.Error==null?"":"\n"+entry.Error);
+            _detail.ToolTip = _detail.Text;
         }
     }
     public sealed class CadModelNameWindow : Window

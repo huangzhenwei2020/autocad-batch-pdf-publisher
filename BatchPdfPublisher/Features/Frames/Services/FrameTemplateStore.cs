@@ -158,37 +158,42 @@ namespace BatchPdfPublisher.Services
                 if (frame == null || string.IsNullOrWhiteSpace(frame.BlockName)) throw new InvalidOperationException("请选择已登记的图框。");
                 var paths = (drawingPaths ?? Enumerable.Empty<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 if (paths.Length > 64) throw new InvalidOperationException("项目图纸较多，请直接选择含原图框的 DWG 补齐模板。");
-                var candidates = new List<KeyValuePair<string, string>>();
+                var names = new[] { frame.BlockName, FrameIdentityService.CompanyBlockAlias(frame) }
+                    .Concat(frame.PreviousBlockNames ?? new List<string>()).Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var candidates = new List<(string Path, string Name, string Signature)>();
                 foreach (var sourcePath in paths)
                 {
                     try { WithDrawing(sourcePath, db => {
                         using (var tr = db.TransactionManager.StartOpenCloseTransaction()) {
                             var blocks = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-                            if (!blocks.Has(frame.BlockName)) return;
-                            var record = (BlockTableRecord)tr.GetObject(blocks[frame.BlockName], OpenMode.ForRead);
-                            var signature = MatchingSignature(record, tr, frame);
-                            if (signature != null) candidates.Add(new KeyValuePair<string, string>(sourcePath, signature));
+                            foreach (var name in names.Where(blocks.Has))
+                            {
+                                var record = (BlockTableRecord)tr.GetObject(blocks[name], OpenMode.ForRead);
+                                var signature = MatchingSignature(record, tr, frame);
+                                if (signature != null) candidates.Add((sourcePath, name, signature));
+                            }
                         }
                     }); } catch { }
                 }
                 if (candidates.Count == 0) throw new InvalidOperationException("未找到与登记「" + frame.DisplayName + "」一致的图框。已有登记参数已保留。");
-                if (candidates.Select(c => c.Value).Distinct().Count() != 1) throw new InvalidOperationException("找到多个同名图框版本，不能自动确定原版本。请选择原图纸补齐模板，避免插入错误图框。");
+                if (candidates.Select(c => c.Signature).Distinct().Count() != 1) throw new InvalidOperationException("找到多个图框版本，不能自动确定原版本。请选择原图纸补齐模板，避免插入错误图框。");
                 var store = new PublishPlanStore();
                 var candidate = candidates[0];
-                void WriteMatchingTemplate(string targetPath) => WithDrawing(candidate.Key, db =>
+                void WriteMatchingTemplate(string targetPath) => WithDrawing(candidate.Path, db =>
                 {
                     using (var tr = db.TransactionManager.StartOpenCloseTransaction())
                     {
                         var blocks = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-                        var record = (BlockTableRecord)tr.GetObject(blocks[frame.BlockName], OpenMode.ForRead);
-                        if (MatchingSignature(record, tr, frame) != candidate.Value) throw new InvalidOperationException("原图框已变化，请重新选择图纸。");
+                        var record = (BlockTableRecord)tr.GetObject(blocks[candidate.Name], OpenMode.ForRead);
+                        if (MatchingSignature(record, tr, frame) != candidate.Signature) throw new InvalidOperationException("原图框已变化，请重新选择图纸。");
                         WriteTemplate(db, record, targetPath);
                     }
                 });
                 if (frame.IsCompanyFrame)
                 {
-                    frame.TemplateRelativePath = store.SaveCompanyFrameTemplate(frame, WriteMatchingTemplate, candidate.Value);
-                    if (string.IsNullOrWhiteSpace(frame.DefinitionSignature)) frame.DefinitionSignature = candidate.Value;
+                    frame.TemplateRelativePath = store.SaveCompanyFrameTemplate(frame, WriteMatchingTemplate, candidate.Signature);
+                    if (string.IsNullOrWhiteSpace(frame.DefinitionSignature)) frame.DefinitionSignature = candidate.Signature;
                     return true;
                 }
 
@@ -204,10 +209,10 @@ namespace BatchPdfPublisher.Services
                 WriteMatchingTemplate(destination);
                 var relative = UserDataPaths.RelativeToRoot(destination);
                 if (string.IsNullOrWhiteSpace(stored.RegistrationId)) stored.RegistrationId = Guid.NewGuid().ToString("N");
-                if (string.IsNullOrWhiteSpace(stored.DefinitionSignature)) stored.DefinitionSignature = candidate.Value;
-                stored.TemplateRelativePath = relative;stored.TemplateSourceDrawingPath = candidate.Key;
+                if (string.IsNullOrWhiteSpace(stored.DefinitionSignature)) stored.DefinitionSignature = candidate.Signature;
+                stored.TemplateRelativePath = relative;stored.TemplateSourceDrawingPath = candidate.Path;
                 store.SaveProject(project);
-                frame.RegistrationId = stored.RegistrationId;frame.TemplateRelativePath = relative;frame.TemplateSourceDrawingPath = candidate.Key;
+                frame.RegistrationId = stored.RegistrationId;frame.TemplateRelativePath = relative;frame.TemplateSourceDrawingPath = candidate.Path;
                 frame.DefinitionSignature = stored.DefinitionSignature;
                 return true;
             }

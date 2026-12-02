@@ -597,6 +597,20 @@ namespace BatchPdfPublisher.ViewModels
             Status = "工程参数已保存。";
         }
 
+        internal void ReloadProjectWorkspace()
+        {
+            var projects = _store.LoadProjects(false);
+            var name = _store.LoadActiveProjectName();
+            _selectedProject = projects.FirstOrDefault(project => string.Equals(project.Name, name, StringComparison.OrdinalIgnoreCase))
+                ?? projects.First();
+            Projects.Clear();
+            foreach (var project in projects) Projects.Add(project);
+            LoadProjectIntoEditor(_selectedProject);
+            ProjectAutoSaveService.ApplyInterval(GetProjectAutoSaveMinutes(_selectedProject));
+            OnPropertyChanged(nameof(SelectedProject));
+            RefreshPlotStyles();
+        }
+
         public void SetCompanyFrameLibrary(string libraryId)
         {
             if (_selectedProject == null) return;
@@ -1551,7 +1565,7 @@ namespace BatchPdfPublisher.ViewModels
             var frame = !string.IsNullOrWhiteSpace(sheet.FrameRegistrationId)
                 ? frames.FirstOrDefault(x => string.Equals(x.RegistrationId, sheet.FrameRegistrationId, StringComparison.OrdinalIgnoreCase))
                 : frames.FirstOrDefault(x => !string.IsNullOrWhiteSpace(sheet.BlockName)
-                    && string.Equals(x.BlockName, sheet.BlockName, StringComparison.OrdinalIgnoreCase))
+                    && x.MatchesBlockName(sheet.BlockName))
                     ?? frames.FirstOrDefault(x => string.Equals(x.BlockName, sheet.Frame, StringComparison.OrdinalIgnoreCase));
             if (frame == null) { Application.ShowAlertDialog("当前工程没有找到图框登记：" + (string.IsNullOrWhiteSpace(sheet.BlockName) ? sheet.Frame : sheet.BlockName)); return; }
             if (!frame.IsCompanyFrame) SelectedFrame = frame;

@@ -32,6 +32,7 @@
                     <WrapPanel Margin="0,12">
                         <Button Content="新建／切换项目" Click="Create_Click" Style="{StaticResource BppPrimary}" />
                         <Button Content="切换选中项目" Click="Switch_Click" />
+                        <Button Content="子项目与正式模型…" Click="Subprojects_Click" />
                         <Button Content="删除项目记录" Click="Delete_Click" />
                     </WrapPanel>
                     <TextBlock Text="公司图框" FontWeight="SemiBold" Margin="3,0,3,4" />

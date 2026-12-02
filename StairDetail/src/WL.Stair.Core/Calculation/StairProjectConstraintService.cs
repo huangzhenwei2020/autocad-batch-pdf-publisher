@@ -269,6 +269,7 @@ namespace WL.Stair.Core.Calculation
                 landing.OppositeSupportType = OppositeSupportType.None;
             if (project.Construction.SlabOverhang <= 0.0)
                 project.Construction.SlabOverhang = defaults.SlabOverhang;
+            project.ModelBinding?.Apply(project);
             for (var index = 0; index < project.Storeys.Count; index++)
             {
                 var storey = project.Storeys[index];
@@ -281,7 +282,7 @@ namespace WL.Stair.Core.Calculation
                         lowerFloor.PlanFloorLabel = !string.IsNullOrWhiteSpace(storey.PlanFloorLabel)
                             ? storey.PlanFloorLabel
                             : DefaultPlanFloorLabel(index, project.BasementStoreyCount);
-                    lowerFloor.PlanRepeatCount = CalculatePlanRepeatCount(lowerFloor.PlanFloorLabel);
+                    lowerFloor.PlanRepeatCount = project.ModelBinding == null ? CalculatePlanRepeatCount(lowerFloor.PlanFloorLabel) : 1;
                     storey.PlanFloorLabel = lowerFloor.PlanFloorLabel;
                     storey.PlanRepeatCount = lowerFloor.PlanRepeatCount;
                 }
@@ -302,7 +303,7 @@ namespace WL.Stair.Core.Calculation
                     if (string.IsNullOrWhiteSpace(topFloor.PlanFloorLabel))
                         topFloor.PlanFloorLabel = NextPlanFloorLabel(lastStorey.PlanFloorLabel,
                             project.Storeys.Count, project.BasementStoreyCount);
-                    topFloor.PlanRepeatCount = CalculatePlanRepeatCount(topFloor.PlanFloorLabel);
+                    topFloor.PlanRepeatCount = project.ModelBinding == null ? CalculatePlanRepeatCount(topFloor.PlanFloorLabel) : 1;
                 }
             }
             // The logical plan-level label is the user-facing floor identity.
@@ -351,10 +352,11 @@ namespace WL.Stair.Core.Calculation
                 if (basement != null && basement.Height < 0.0)
                     basement.Height = Math.Abs(basement.Height);
             }
-            project.BaseElevation = -project.Storeys.Take(basementCount)
-                .Where(item => item != null)
-                .Sum(item => Math.Max(0.0, item.Height)
-                    * Math.Max(1, item.PlanRepeatCount));
+            if (project.ModelBinding == null)
+                project.BaseElevation = -project.Storeys.Take(basementCount)
+                    .Where(item => item != null)
+                    .Sum(item => Math.Max(0.0, item.Height)
+                        * Math.Max(1, item.PlanRepeatCount));
             foreach (var opening in project.WallOpenings.Where(item => item != null))
             {
                 if (opening.Height <= 0.0)

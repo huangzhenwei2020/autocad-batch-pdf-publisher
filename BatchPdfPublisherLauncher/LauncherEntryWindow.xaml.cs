@@ -78,16 +78,15 @@ namespace BatchPdfPublisherLauncher
             catch (Exception error) { Status.Text = error.Message; }
         }
 
-        private void ProjectManager_Click(object sender, RoutedEventArgs e)
+        private async void ProjectManager_Click(object sender, RoutedEventArgs e)
         {
-            using (var dialog = new ProjectManagerForm()) dialog.ShowDialog(new NativeOwner(new WindowInteropHelper(this).Handle));
-            ReloadProjects();
-        }
-
-        private sealed class NativeOwner : System.Windows.Forms.IWin32Window
-        {
-            public NativeOwner(IntPtr handle) { Handle = handle; }
-            public IntPtr Handle { get; }
+            try
+            {
+                using (var process = StandaloneLaunch.StartProjectManagement())
+                    await System.Threading.Tasks.Task.Run(() => process.WaitForExit());
+                ReloadProjects();
+            }
+            catch (Exception error) { Status.Text = error.Message; }
         }
 
         public static void Smoke(string outputFolder)

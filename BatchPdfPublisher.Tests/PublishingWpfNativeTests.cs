@@ -312,7 +312,7 @@ public sealed class PublishingWpfNativeTests
             var outputWindow = new BppOutputSettingsWindow(model);
             CheckWindow(outputWindow, root, "output-settings");
             Check(!string.IsNullOrEmpty(model.MarginMode), "Output settings cleared the selected margin policy");
-            var frameWindow = new BppFrameManagerWindow(model);
+            var frameWindow = new BppFrameCreationWindow(document, null, showRegistered: true);
             CheckWindow(frameWindow, root, "frames");
             var createWindow = new BppFrameCreationWindow(document, () =>
             {

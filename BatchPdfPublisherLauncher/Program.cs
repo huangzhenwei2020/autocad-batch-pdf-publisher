@@ -65,6 +65,11 @@ namespace BatchPdfPublisherLauncher
                     LauncherEntryWindow.Smoke(args[entrySmoke + 1]);
                     return;
                 }
+                if (args != null && args.Contains("--project-files"))
+                {
+                    using (var manager = new ProjectManagerForm()) manager.ShowDialog();
+                    return;
+                }
                 EnsureCloudSyncAgentRunning();
                 var projectIndex = args == null ? -1 : Array.IndexOf(args, "--project");
                 if (projectIndex >= 0 && projectIndex + 1 < args.Length)
@@ -1710,17 +1715,22 @@ namespace BatchPdfPublisherLauncher
         }
 
         /// <summary>打开“项目管理”窗口：不进入 CAD 就能整理项目（改名会同步改写扫描结果与云同步登记）。</summary>
-        private void OpenProjectManager()
+        private async void OpenProjectManager()
         {
-            using (var manager = new ProjectManagerForm()) manager.ShowDialog(this);
             try
             {
+                using (var manager = StandaloneLaunch.StartProjectManagement())
+                    await System.Threading.Tasks.Task.Run(() => manager.WaitForExit());
+                if (IsDisposed) return;
                 var projects = LoadRecentProjects();
                 WriteRecentProjectCache(projects);
                 PopulateRecentProjects(projects);
                 GrowToFitContent();
             }
-            catch { }
+            catch (Exception error)
+            {
+                if (!IsDisposed) MessageBox.Show(this, error.Message, "项目管理", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

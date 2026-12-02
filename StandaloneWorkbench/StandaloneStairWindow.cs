@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using BatchPdfPublisher.Services;
+using BatchPdfPublisher.BuildingModel;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using WL.Stair.Cad2022;
@@ -24,6 +25,7 @@ namespace Wanluo.StandaloneWorkbench
         private readonly TextBlock _message = new TextBlock { Text = "正在打开楼梯参数…", Margin = new Thickness(20), TextWrapping = TextWrapping.Wrap };
         private readonly JsonDataSerializer _serializer = new JsonDataSerializer();
         private readonly StairProjectStorage _storage;
+        private readonly string _projectFolder;
         private readonly StairProjectConstraintService _constraints = new StairProjectConstraintService();
         private readonly StairProjectCalculator _calculator = new StairProjectCalculator();
         private readonly StairClearanceValidator _clearance = new StairClearanceValidator();
@@ -35,9 +37,10 @@ namespace Wanluo.StandaloneWorkbench
 
         internal event Action<CoreWebView2> PreviewReady;
 
-        internal StandaloneStairWindow(string projectName, Action<CadStairDrawing, bool> place)
+        internal StandaloneStairWindow(string projectName, Action<CadStairDrawing, bool> place, string projectFolder = null)
         {
             _place = place;
+            _projectFolder = projectFolder;
             _storage = new StairProjectStorage(projectName ?? "默认项目", UserDataPaths.RootDirectory);
             _state = CreateState(_storage.LoadOrDefault());
             Title = "万落独立工作台 · 楼梯大样";
@@ -115,6 +118,21 @@ namespace Wanluo.StandaloneWorkbench
             _state.Project.ProjectName = _storage.ActiveProjectName;
             switch (message.Action)
             {
+                case "model-floors":
+                    var dialog = new StairModelFloorWindow(_state.Project, _storage, ReadModelFloorSources(null)) { Owner = this };
+                    if (dialog.ShowDialog() != true) return;
+                    if (dialog.Opened != null) _state = CreateState(dialog.Opened);
+                    else
+                    {
+                        _state.Project.ModelBinding = dialog.Binding;
+                        _state.Project.StairNumber = dialog.StairNumber;
+                        if (dialog.UnmatchedPlanFloorIds?.Count > 0)
+                            _state.Project.PlanSources = _state.Project.PlanSources.Where(source =>
+                                source == null || !dialog.UnmatchedPlanFloorIds.Contains(source.FloorId)).ToList();
+                        _state = CreateState(_state.Project);
+                    }
+                    SendState();
+                    return;
                 case "reset":
                     _state = CreateState(StairProjectDefinition.CreateDefault());
                     SendState();
@@ -135,6 +153,9 @@ namespace Wanluo.StandaloneWorkbench
 
             _constraints.Normalize(_state.Project);
             _constraints.Apply(_state.Project);
+            var binding = _state.Project.ModelBinding;
+            if (binding != null && (message.Action == "save" || message.Action == "confirm" || message.Action == "confirm-layout"))
+                binding.EnsureCurrent(ReadModelFloorSources(binding.SubprojectId).SingleOrDefault());
             TestTrace("Handling " + message.Action);
             var outcome = _calculator.Calculate(_state.Project);
             if (!outcome.IsSuccess)
@@ -183,6 +204,9 @@ namespace Wanluo.StandaloneWorkbench
                 PreviewReady?.Invoke(_view.CoreWebView2);
             }
         }
+
+        private List<StairBuildingFloorSource> ReadModelFloorSources(string subprojectId) =>
+            _serializer.Deserialize<List<StairBuildingFloorSource>>(BuildingModelCatalog.StairFloorSources(_projectFolder, subprojectId));
 
         private void SendState()
         {

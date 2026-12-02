@@ -111,46 +111,15 @@ namespace BatchPdfPublisher.Views
             Show(new BppProjectWindow(vm), owner);
         }
 
-        internal static async void ShowFrames(PublisherViewModel vm, Window owner)
-        {
-            var dialog = new BppFrameManagerWindow(vm);
-            Show(dialog, owner);
-            if (dialog.RequestedAction == BppFrameManagerWindow.CadAction.Edit)
-            {
-                var restoreOwner = owner?.IsVisible == true;
-                if (restoreOwner)
-                    owner.Hide();
-                try
-                {
-                    await CadCommandContext.ExecuteAsync(() => vm.EditFrameCommand.Execute(null));
-                }
-                catch (Exception error)
-                {
-                    MessageBox.Show(error.Message, "修改图框登记", MessageBoxButton.OK, MessageBoxImage.Warning);
-                }
-                finally
-                {
-                    if (restoreOwner)
-                    {
-                        owner.Show();
-                        owner.Activate();
-                    }
-                }
-            }
-
-            if (dialog.RequestedAction == BppFrameManagerWindow.CadAction.Pick)
-                vm.RegisterFrameCommand.Execute(null);
-            else if (dialog.RequestedAction == BppFrameManagerWindow.CadAction.Create)
-                ShowFrameCreation(vm, owner);
-        }
-
-        internal static void ShowFrameCreation(PublisherViewModel vm, Window owner)
+        internal static void ShowFrameCreation(PublisherViewModel vm, Window owner, bool showRegistered = false, Action refresh = null)
         {
             var document = AcApplication.DocumentManager.MdiActiveDocument;
             if (document != null)
                 ShowModeless(new BppFrameCreationWindow(document, () =>
                 {
-                }), owner);
+                    vm.RefreshFrameScanSources();
+                    refresh?.Invoke();
+                }, showRegistered), owner);
         }
 
         internal static void ShowSelectionPublisher(PublisherViewModel vm, Window owner)

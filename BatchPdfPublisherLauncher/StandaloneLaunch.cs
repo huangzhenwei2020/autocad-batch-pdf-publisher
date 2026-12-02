@@ -16,6 +16,13 @@ namespace BatchPdfPublisherLauncher
             return new ProcessStartInfo(executable, arguments) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable) };
         }
 
+        internal static Process StartProjectManagement()
+        {
+            var start = Create(AppDomain.CurrentDomain.BaseDirectory, null);
+            start.Arguments += " --project-management";
+            return Process.Start(start);
+        }
+
         internal static string Quote(string value)
         {
             var result = new StringBuilder("\"");

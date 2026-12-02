@@ -210,6 +210,25 @@ internal static class PublishPlanStoreTests
         Assert(insertion.Count == 4 && insertion.Count(frame => frame.IsCompanyFrame && frame.SelectionName.Contains("公司甲")) == 2
             && insertion.Count(frame => frame.IsCompanyFrame && frame.SelectionName.Contains("公司乙")) == 1,
             "project without a default library could not pick from every company");
+        var editTarget = insertion.Single(frame => frame.RegistrationId == shared.RegistrationId);
+        var registrationEdit = editTarget.Copy();
+        registrationEdit.BlockName = "公司新图框";
+        registrationEdit.PreviousBlockNames = new List<string> { editTarget.BlockName };
+        registrationEdit.Note = "已从插入窗口修改";
+        registrationEdit.DefaultPrintScale = "1:25";
+        registrationEdit.DefaultBuilding = "其他项目栋号";
+        registrationEdit.TemplateRelativePath = null;
+        registrationEdit.HasLayoutRange = false;
+        reload.ReplaceCompanyFrameRegistration(editTarget, registrationEdit, rangeUpdated: false);
+        var modified = reload.LoadCompanyFrameLibraries().Single(library => library.Id == firstCompany.Id)
+            .Frames.Single(frame => frame.RegistrationId == editTarget.RegistrationId);
+        Assert(modified.Note == registrationEdit.Note && modified.DefaultPrintScale == "1:25"
+            && modified.BlockName == registrationEdit.BlockName && modified.MatchesBlockName(editTarget.BlockName)
+            && PublishPlanStore.SameFrameVariant(modified, editTarget)
+            && modified.DefinitionSignature == editTarget.DefinitionSignature && modified.DefaultBuilding == null
+            && modified.TemplateRelativePath == editTarget.TemplateRelativePath && modified.HasLayoutRange
+            && modified.LayoutLeftMargin == editTarget.LayoutLeftMargin,
+            "editing a shared registration lost its template, range or project-independent defaults");
         var missingCompanyRejected = false;
         try { reload.ResolveScanFrames(projectA, "unavailable-company"); }
         catch (InvalidOperationException) { missingCompanyRejected = true; }

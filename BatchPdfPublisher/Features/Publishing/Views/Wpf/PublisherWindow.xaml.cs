@@ -1073,8 +1073,7 @@ namespace BatchPdfPublisher.Views
         {
             if (!Busy)
             {
-                BppDialog.ShowProjects(_viewModel, this);
-                RefreshRows();
+                ProjectWorkspaceCad.Show(_viewModel, this, RefreshRows);
             }
         }
 
@@ -1082,9 +1081,7 @@ namespace BatchPdfPublisher.Views
         {
             if (!Busy)
             {
-                BppDialog.ShowFrames(_viewModel, this);
-                _viewModel.RefreshFrameScanSources();
-                RefreshRows();
+                BppDialog.ShowFrameCreation(_viewModel, this, showRegistered: true, refresh: RefreshRows);
             }
         }
 

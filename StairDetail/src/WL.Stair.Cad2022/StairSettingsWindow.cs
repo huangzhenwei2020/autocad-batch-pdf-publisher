@@ -35,7 +35,7 @@ namespace WL.Stair.Cad2022
         private readonly StairProjectGeometryBuilder _geometryBuilder = new StairProjectGeometryBuilder();
         private readonly StairClearanceValidator _clearanceValidator = new StairClearanceValidator();
         private readonly StairProjectConstraintService _constraints = new StairProjectConstraintService();
-        private readonly StairProjectStorage _storage = new StairProjectStorage();
+        private readonly StairProjectStorage _storage;
         private readonly IDictionary<string, IList<StairLayoutPreviewLine>> _planPreviewLines
             = new Dictionary<string, IList<StairLayoutPreviewLine>>(StringComparer.OrdinalIgnoreCase);
         private UiState _state;
@@ -47,6 +47,7 @@ namespace WL.Stair.Cad2022
 
         public StairSettingsWindow()
         {
+            _storage = new StairProjectStorage(new StairProjectStorage().ActiveProjectName);
             _state = UiState.Create(_storage.LoadOrDefault());
             _state.SavedSchemes = _storage.LoadSchemeNames();
             _state.SelectedLayoutFrameId = _storage.LoadLastLayoutFrameId();
@@ -302,6 +303,29 @@ namespace WL.Stair.Cad2022
 
             TracePlatformOpeningPreview(message.Action);
 
+            if (message.Action == "model-floors")
+            {
+                var dialog = new StairModelFloorWindow(_state.Project, _storage, ReadModelFloorSources(null)) { Owner = this };
+                if (dialog.ShowDialog() != true) return;
+                if (dialog.Opened != null)
+                {
+                    _state.Project = dialog.Opened;
+                    _state.SelectedComponentId = null;
+                }
+                else
+                {
+                    _state.Project.ModelBinding = dialog.Binding;
+                    _state.Project.StairNumber = dialog.StairNumber;
+                    if (dialog.UnmatchedPlanFloorIds?.Count > 0)
+                        _state.Project.PlanSources = _state.Project.PlanSources.Where(source =>
+                            source == null || !dialog.UnmatchedPlanFloorIds.Contains(source.FloorId)).ToList();
+                }
+                _constraints.Normalize(_state.Project);
+                _constraints.Apply(_state.Project);
+                SendState();
+                return;
+            }
+
             if (message.Action == "measure")
             {
                 RunCadInteraction(() => MeasureFromCad(message.Target));
@@ -345,6 +369,9 @@ namespace WL.Stair.Cad2022
 
             _constraints.Normalize(_state.Project);
             _constraints.Apply(_state.Project);
+            var binding = _state.Project.ModelBinding;
+            if (binding != null && (message.Action == "save" || message.Action == "confirm" || message.Action == "confirm-layout"))
+                binding.EnsureCurrent(ReadModelFloorSources(binding.SubprojectId).SingleOrDefault());
             RefreshPlatformOpeningGeometry();
 
             var outcome = _calculator.Calculate(_state.Project);
@@ -506,6 +533,16 @@ namespace WL.Stair.Cad2022
                 : null;
             SendPreview(view, summary, true, previewFloorLabel, isPlanPreview,
                 issues);
+        }
+
+        private List<StairBuildingFloorSource> ReadModelFloorSources(string subprojectId)
+        {
+            var bridge = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(assembly => assembly.GetType("BatchPdfPublisher.Services.StairFloorSourceBridge", false))
+                .FirstOrDefault(type => type != null);
+            if (bridge == null) return new List<StairBuildingFloorSource>();
+            var json = (string)bridge.GetMethod("Read").Invoke(null, new object[] { _storage.ActiveProjectName, subprojectId });
+            return _serializer.Deserialize<List<StairBuildingFloorSource>>(json);
         }
 
         private void SendPreview(DrawingView view, string summary, bool success,

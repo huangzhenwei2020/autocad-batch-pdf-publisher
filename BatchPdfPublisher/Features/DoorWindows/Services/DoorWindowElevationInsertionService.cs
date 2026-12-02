@@ -716,6 +716,8 @@ namespace BatchPdfPublisher.Services
             {
                 var pageOrigin = new Point3d(origin.X + pageIndex * (pageWidth + pageGap), origin.Y, origin.Z);
                 AddFrameReference(space, transaction, frameRecord, frameDefinitionId, frame, pageOrigin, definitionMin, frameFactor, scale, pageIndex + 1, resources.FrameLayerId);
+                FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
+                    pageOrigin, definitionWidth * frameFactor, definitionHeight * frameFactor);
                 foreach (var slot in plan.Slots.Where(x => x.Page == pageIndex))
                 {
                     // slot.X/slot.Y 是立面插入原点（左下角，相对页左下角，模型单位）。

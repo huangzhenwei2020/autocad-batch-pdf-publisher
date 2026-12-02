@@ -16,15 +16,15 @@ namespace Wanluo.StandaloneWorkbench
             var layout = target.Layouts.Single(item => item.Current).Id;
             if (!Run(() => Client.Command("@cancel"))) return false;
             var owner = Window.GetWindow(this);
-            var projectName = (owner as MainWindow)?.Session.Project?.Name;
-            var dialog = new StandaloneStairWindow(projectName, (drawing, combined) =>
+            var session = (owner as MainWindow)?.Session;
+            var dialog = new StandaloneStairWindow(session?.Project?.Name, (drawing, combined) =>
             {
                 var batch = new CadStairPrimitives(drawing.Arrange(combined));
                 var patterns = Path.Combine(WorkbenchRuntime.PackageRoot, "用户配置文件", "填充素材");
                 CadNative.Check(CadNative.wl_stair_place(Client.Handle, target.ActiveId, layout, target.EditingViewport,
                     batch.Items.ToArray(), batch.Items.Count, batch.Points.ToArray(), batch.Points.Count,
                     batch.Strings.ToArray(), batch.Strings.Count, patterns));
-            }) { Owner = owner };
+            }, session?.ProjectFolder) { Owner = owner };
             _parameterOpen = true;
             try
             {

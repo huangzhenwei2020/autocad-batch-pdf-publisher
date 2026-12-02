@@ -15,6 +15,7 @@ namespace WL.Stair.Tests
         private static readonly IList<Action> Tests = new List<Action>
         {
             CalculatesStandardDoubleFlightStair,
+            BindsStairHeightsToTheSelectedBuilding,
             UsesUpdatedHatchScaleDefaults,
             UsesUpdatedPlatformDoorWindowDefaults,
             UsesOppositeSupportAndSlabOverhangDefaults,
@@ -102,6 +103,50 @@ namespace WL.Stair.Tests
             ,PersistsDraggedCombinedLayoutGridRatios
             ,MovesCombinedLayoutItemIntoAnEmptyCell
         };
+
+        private static void BindsStairHeightsToTheSelectedBuilding()
+        {
+            StairBuildingFloorSource Source(string name, double lower, double middle, double upper) =>
+                new StairBuildingFloorSource
+                {
+                    SubprojectId = Guid.NewGuid().ToString("N"), ModelId = name, Name = name, ModelName = name,
+                    Floors = new List<StairModelFloor>
+                    {
+                        new StairModelFloor { Id = "F1", Name = "一层", Elevation = lower },
+                        new StairModelFloor { Id = "F2", Name = "二层", Elevation = middle },
+                        new StairModelFloor { Id = "F3", Name = "三层", Elevation = upper }
+                    }
+                };
+            var a = Source("甲楼", 450, 3450, 6650);
+            var b = Source("乙楼", -900, 2700, 6900);
+            var project = StairProjectDefinition.CreateDefault();
+            var constraints = new StairProjectConstraintService();
+            var previousFlight = project.Storeys[0].Flights[0];
+            project.ModelBinding = StairModelFloorBinding.Create(project, a, a.Floors);
+            constraints.Normalize(project);
+            TestAssert.NearlyEqual(450, project.BaseElevation, 0.000001, "Actual first-floor elevation was replaced with zero.");
+            TestAssert.NearlyEqual(3000, project.Storeys[0].Height, 0.000001, "Incorrect height for building A.");
+            TestAssert.Equal(previousFlight, project.Storeys[0].Flights[0], "Binding changed the user's stair geometry parameters.");
+            project.ModelBinding = StairModelFloorBinding.Create(project, b, b.Floors);
+            constraints.Normalize(project);
+            TestAssert.NearlyEqual(-900, project.BaseElevation, 0.000001, "Building B had the wrong base elevation.");
+            TestAssert.NearlyEqual(3600, project.Storeys[0].Height, 0.000001, "Same-named floor leaked from building A.");
+            TestAssert.NearlyEqual(4200, project.Storeys[1].Height, 0.000001, "Second storey did not use its model endpoints.");
+            project.ModelBinding.EnsureCurrent(b);
+            b.Floors[1].Name = "二层办公区";
+            b.Floors[1].Elevation += 100;
+            var warned = false;
+            try { project.ModelBinding.EnsureCurrent(b); } catch (InvalidOperationException) { warned = true; }
+            TestAssert.True(warned, "Changed building model could be used without reviewing the floors.");
+            project.ModelBinding = StairModelFloorBinding.Create(project, b, b.Floors);
+            constraints.Normalize(project);
+            TestAssert.True(project.Storeys[0].Name.EndsWith("二层办公区"), "Renamed storey not refreshed.");
+            TestAssert.NearlyEqual(3700, project.Storeys[0].Height, 0.000001, "Refreshed model elevation not used.");
+            var rejected = false;
+            try { StairModelFloorBinding.Create(project, b, b.Floors.AsEnumerable().Reverse().ToList()); }
+            catch (InvalidOperationException) { rejected = true; }
+            TestAssert.True(rejected, "Reversed stair floor elevations were accepted.");
+        }
 
         private static int Main()
         {

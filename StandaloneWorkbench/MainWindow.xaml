@@ -18,6 +18,7 @@
             <MenuItem Header="关闭当前图纸" Click="CloseDrawing_Click"/>
             <Separator/>
             <MenuItem Header="新建项目…" Click="NewProject_Click"/><MenuItem Header="打开项目…" Click="OpenProject_Click"/>
+            <MenuItem Header="项目管理…" Click="ProjectWorkspace_Click"/>
             <MenuItem Header="新建建筑模型…" Click="NewModel_Click"/><MenuItem Header="打开模型文件…" Click="OpenModel_Click"/>
           </MenuItem>
           <MenuItem Header="工作区"><MenuItem Header="二维绘图" Click="DrawingWorkspace_Click"/><MenuItem Header="模型与楼层" Click="ModelWorkspace_Click"/><MenuItem Header="项目浏览器" Click="ProjectPanel_Click"/><MenuItem Header="清屏绘图" InputGestureText="Ctrl+0" Click="CleanScreen_Click"/></MenuItem>

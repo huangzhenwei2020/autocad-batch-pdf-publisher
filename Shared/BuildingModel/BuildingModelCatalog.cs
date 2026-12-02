@@ -32,17 +32,22 @@ namespace BatchPdfPublisher.BuildingModel
         public bool IsOpen { get; set; }
         public string Error { get; set; }
         public List<BuildingModelDrawingLink> Drawings { get; set; } = new List<BuildingModelDrawingLink>();
+        public BuildingSubproject Subproject { get; set; }
         public bool Available => string.IsNullOrWhiteSpace(Error);
         public string Status => !Available ? "文件不可用" : IsCurrent ? "当前模型" : IsOpen ? "已打开" : "已保存";
         public string ModifiedText => Modified == default(DateTime) ? "" : Modified.ToString("yyyy-MM-dd HH:mm");
         public string DrawingText => string.Join("、",Drawings.Select(d=>System.IO.Path.GetFileName(d.Path ?? "")).Where(s=>!string.IsNullOrWhiteSpace(s)).Distinct());
     }
-    public static class BuildingModelCatalog
+    public static partial class BuildingModelCatalog
     {
         [DataContract] private sealed class Index
         {
             [DataMember] public int SchemaVersion { get; set; } = 1;
             [DataMember] public List<BuildingModelCatalogRecord> Models { get; set; } = new List<BuildingModelCatalogRecord>();
+            [DataMember(EmitDefaultValue = false)] public List<BuildingSubproject> Subprojects { get; set; }
+            [DataMember(EmitDefaultValue = false)] public int SubprojectRevision { get; set; }
+            [DataMember(EmitDefaultValue = false)] public List<ProjectDrawingGroup> DrawingGroups { get; set; }
+            [DataMember(EmitDefaultValue = false)] public List<ProjectDrawingField> DrawingFields { get; set; }
         }
         [DataContract] private sealed class RegistryHeader { [DataMember] public List<CaptureHeader> Floors {get;set;} }
         [DataContract] private sealed class CaptureHeader { [DataMember] public DrawingHeader Probe {get;set;} }
@@ -61,7 +66,12 @@ namespace BatchPdfPublisher.BuildingModel
         {
             if(string.IsNullOrWhiteSpace(project))return new List<BuildingModelCatalogEntry>();
             project=System.IO.Path.GetFullPath(project);
-            var records=Read(project).Models;
+            return List(project, currentPath, Read(project));
+        }
+
+        private static List<BuildingModelCatalogEntry> List(string project, string currentPath, Index index)
+        {
+            var records=index.Models;
             var paths=new Dictionary<string,BuildingModelCatalogRecord>(StringComparer.OrdinalIgnoreCase);
             foreach(var record in records) { var path=Resolve(project,record.Path);if(!paths.ContainsKey(path))paths.Add(path,record); }
             var models=System.IO.Path.Combine(project,StudioLaunch.ModelFolderName);
@@ -82,7 +92,8 @@ namespace BatchPdfPublisher.BuildingModel
                 var entry=new BuildingModelCatalogEntry { Id=pair.Value.Id,ModelPath=pair.Key,
                     Name=System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(pair.Key)),
                     IsCurrent=string.Equals(pair.Key,currentPath,StringComparison.OrdinalIgnoreCase),IsOpen=StudioLaunch.HasLiveSession(pair.Key),
-                    Drawings=(pair.Value.Drawings??new List<BuildingModelDrawingLink>()).ToList() };
+                    Drawings=(pair.Value.Drawings??new List<BuildingModelDrawingLink>()).ToList(),
+                    Subproject=index.Subprojects?.FirstOrDefault(row=>SameId(row.ModelId,pair.Value.Id)) };
                 try
                 {
                     var model=BuildingModelJson.LoadModel(pair.Key);
@@ -101,6 +112,18 @@ namespace BatchPdfPublisher.BuildingModel
             if(string.IsNullOrWhiteSpace(project))return;
             path=System.IO.Path.GetFullPath(path);
             BuildingModelJson.LoadModel(path);
+            Update(project, index =>
+            {
+                var record=index.Models.FirstOrDefault(r=>string.Equals(Resolve(project,r.Path),path,StringComparison.OrdinalIgnoreCase));
+                if(record==null) { record=new BuildingModelCatalogRecord {Id=Identity(project,path),Path=Store(project,path)};index.Models.Add(record); }
+                record.Drawings=record.Drawings??new List<BuildingModelDrawingLink>();
+                foreach(var link in RegisteredDrawings(path))AddLink(record.Drawings,link);
+                if(!string.IsNullOrWhiteSpace(fingerprint))AddLink(record.Drawings,new BuildingModelDrawingLink {Fingerprint=fingerprint,Path=drawingPath});
+            });
+        }
+
+        private static void Update(string project, Action<Index> edit)
+        {
             var file=FilePath(project);Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file));
             using(var gate=new Mutex(false,"WanLuoModelCatalog-"+Hash(file)))
             {
@@ -109,11 +132,7 @@ namespace BatchPdfPublisher.BuildingModel
                 try
                 {
                     var index=Read(project);
-                    var record=index.Models.FirstOrDefault(r=>string.Equals(Resolve(project,r.Path),path,StringComparison.OrdinalIgnoreCase));
-                    if(record==null) { record=new BuildingModelCatalogRecord {Id=Identity(project,path),Path=Store(project,path)};index.Models.Add(record); }
-                    record.Drawings=record.Drawings??new List<BuildingModelDrawingLink>();
-                    foreach(var link in RegisteredDrawings(path))AddLink(record.Drawings,link);
-                    if(!string.IsNullOrWhiteSpace(fingerprint))AddLink(record.Drawings,new BuildingModelDrawingLink {Fingerprint=fingerprint,Path=drawingPath});
+                    edit(index);
                     var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
                     try
                     {
@@ -153,6 +172,8 @@ namespace BatchPdfPublisher.BuildingModel
                     if(index?.SchemaVersion!=1||index.Models==null||index.Models.Any(r=>r==null||string.IsNullOrWhiteSpace(r.Id)
                         ||string.IsNullOrWhiteSpace(r.Path)||(r.Drawings!=null&&r.Drawings.Any(d=>d==null||string.IsNullOrWhiteSpace(d.Fingerprint)))))
                         throw new InvalidDataException("模型清单格式无效。");
+                    if(index.SubprojectRevision < 0 || (index.Subprojects != null && InvalidSubprojects(index.Subprojects)))
+                        throw new InvalidDataException("项目子项目数据格式无效。");
                     return index;
                 }
             }

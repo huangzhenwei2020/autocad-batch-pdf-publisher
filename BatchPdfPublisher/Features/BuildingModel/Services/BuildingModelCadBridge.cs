@@ -162,13 +162,22 @@ namespace BatchPdfPublisher.Services
                 // 并跳过图纸自带的图框与标题栏（那一层叫 WL-模型-图纸框），避免双层图框。
                 var skipLayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 ObjectId frameId = ObjectId.Null;
+                ObjectId paperLabelId = ObjectId.Null;
                 var insertProject = view.Kind == ViewKind.Sheet &&
                     (!frameMode.HasValue || frameMode == BuildingFrameMode.Project);
                 var frame = insertProject
-                    ? InsertProjectFrame(document, transaction, space, view, anchor, out frameId,
+                    ? InsertProjectFrame(document, transaction, space, view, anchor, out frameId, out paperLabelId,
                         selectedFrame, frameMode == BuildingFrameMode.Project) : null;
                 if (!frameId.IsNull) generatedIds.Add(frameId);
                 if (frame != null || frameMode == BuildingFrameMode.None) skipLayers.Add(ViewLayers.SheetFrame);
+                if (view.Kind == ViewKind.Sheet && !skipLayers.Contains(ViewLayers.SheetFrame) &&
+                    view.Lines != null && view.Lines.Any(line => line.Layer == ViewLayers.SheetFrame))
+                {
+                    var scale = Math.Max(1, view.Scale);
+                    paperLabelId = FramePaperSizeLabel.Append(space, transaction, view.PaperName,
+                        new Point3d(anchor.X, anchor.Y, 0d), view.PaperWidth * scale, view.PaperHeight * scale);
+                }
+                if (!paperLabelId.IsNull) generatedIds.Add(paperLabelId);
 
                 foreach (var line in view.Lines ?? new List<ViewLine>())
                 {
@@ -1367,9 +1376,10 @@ namespace BatchPdfPublisher.Services
         /// </summary>
         private static FrameDefinition InsertProjectFrame(Document document, Transaction transaction,
             BlockTableRecord space, ViewDocument view, Point3d anchor, out ObjectId insertedId,
-            FrameDefinition selectedFrame, bool strict)
+            out ObjectId paperLabelId, FrameDefinition selectedFrame, bool strict)
         {
             insertedId = ObjectId.Null;
+            paperLabelId = ObjectId.Null;
             try
             {
                 var frames = selectedFrame == null
@@ -1417,6 +1427,9 @@ namespace BatchPdfPublisher.Services
                 FillFrameAttributes(definition, transaction, reference, frame, view);
                 document.Editor.WriteMessage("\n已套用图框：“" + frame.SelectionName + "”（按纸张缩放到 "
                     + paperWidth.ToString("0") + "×" + paperHeight.ToString("0") + "，图纸自带图框已跳过）。");
+                paperLabelId = FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
+                    new Point3d(anchor.X, anchor.Y, anchor.Z + bounds.MinZ * factor),
+                    bounds.Width * factor, bounds.Height * factor);
                 return frame;
             }
             catch (Exception exception)
@@ -1499,7 +1512,7 @@ namespace BatchPdfPublisher.Services
 
         private sealed class DefinitionBoundsInfo
         {
-            public double MinX, MinY, Width, Height;
+            public double MinX, MinY, MinZ, Width, Height;
         }
 
         private static DefinitionBoundsInfo DefinitionBounds(BlockTableRecord definition, Transaction transaction)
@@ -1523,7 +1536,8 @@ namespace BatchPdfPublisher.Services
             if (width < 1e-6d || height < 1e-6d) return null;
             return new DefinitionBoundsInfo
             {
-                MinX = extents.MinPoint.X, MinY = extents.MinPoint.Y, Width = width, Height = height
+                MinX = extents.MinPoint.X, MinY = extents.MinPoint.Y, MinZ = extents.MinPoint.Z,
+                Width = width, Height = height
             };
         }
 

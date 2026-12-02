@@ -6,6 +6,14 @@ namespace BatchPdfPublisher.Models
     {
         public string RegistrationId { get; set; }
         public string BlockName { get; set; }
+        public System.Collections.Generic.List<string> PreviousBlockNames { get; set; }
+
+        internal bool MatchesBlockName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            if (string.Equals(BlockName, name, System.StringComparison.OrdinalIgnoreCase)) return true;
+            return PreviousBlockNames?.Exists(previous => string.Equals(previous, name, System.StringComparison.OrdinalIgnoreCase)) == true;
+        }
         /// <summary>相对于“用户配置文件”的便携图框模板路径。</summary>
         public string TemplateRelativePath { get; set; }
         public string TemplateSourceDrawingPath { get; set; }
