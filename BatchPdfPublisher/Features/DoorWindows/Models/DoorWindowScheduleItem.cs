@@ -13,6 +13,8 @@ namespace BatchPdfPublisher.Models
         internal bool IsFireRescueVariant;
         public int Sequence { get; set; }
         public string Code { get; set; }
+        public string SourceOpeningCode { get; set; }
+        public bool IsSashDivisionReference { get; set; }
         public string CadRegistrationCode { get; set; }
         public double? CadRegistrationSill { get; set; }
         public string SourceCategory { get; set; }
@@ -75,6 +77,8 @@ namespace BatchPdfPublisher.Models
         public string BayLeftCellLayout { get; set; }
         public string BayRightCellLayout { get; set; }
         public string Status { get; set; }
+        public string DivisionFitNote { get; set; }
+        public string StatusDisplay => string.IsNullOrEmpty(DivisionFitNote) ? Status : Status + " · " + DivisionFitNote;
         public int SourceRow { get; set; }
         /// <summary>排版时锁定到第几页（1 起）；0 表示未锁定，按流式排版自动分页。</summary>
         public int LockedPage { get; set; }

@@ -33,30 +33,10 @@ namespace BatchPdfPublisher.Views
             return floors;
         }
 
-        internal static List<ProjectDrawingScope> BuildScopes(ProjectDrawingWorkspace workspace,
-            Func<BuildingSubproject, IReadOnlyList<StoreyModel>> loadFloors)
-        {
-            var entries = new List<ProjectDrawingScope> { new ProjectDrawingScope { Caption = "工程总图" } };
-            foreach (var group in workspace.Groups)
-            {
-                entries.Add(new ProjectDrawingScope { Caption = group.Name, Group = group });
-                foreach (var building in workspace.Buildings.Where(item => item.GroupId == group.Id))
-                {
-                    var caption = group.Name + " / " + building.DisplayName;
-                    entries.Add(new ProjectDrawingScope { Caption = caption, Group = group, Building = building });
-                    entries.AddRange(loadFloors(building).Select(floor => new ProjectDrawingScope
-                    {
-                        Caption = caption + " / " + floor.Name, Group = group, Building = building, FloorId = floor.Id, FloorName = floor.Name
-                    }));
-                }
-            }
-            return entries;
-        }
-
         private void RefreshScopes()
         {
             var id = (Scopes.SelectedItem as ProjectDrawingScope)?.Identity;
-            var scopes = BuildScopes(_workspace, LoadFloors);
+            var scopes = BuildingModelCatalog.BuildDrawingScopes(_workspace, LoadFloors);
             Scopes.ItemsSource = scopes;
             Scopes.SelectedItem = scopes.FirstOrDefault(item => item.Identity == id) ?? scopes[0];
             GroupCount.Text = _workspace.Groups.Count + " 个";

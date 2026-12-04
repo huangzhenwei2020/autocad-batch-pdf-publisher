@@ -1,4 +1,4 @@
-﻿using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 using System.Collections.Generic;
 using System;
@@ -82,6 +82,8 @@ namespace BatchPdfPublisher.Models
     {
         public string ProjectName { get; set; }
         public string Code { get; set; }
+        public string SourceOpeningCode { get; set; }
+        public bool IsSashDivisionReference { get; set; }
         public double Width { get; set; }
         public double Height { get; set; }
         public string ElevationType { get; set; }
@@ -129,6 +131,7 @@ namespace BatchPdfPublisher.Models
         public string BaseSourceHandle { get; set; }
         public List<DoorWindowScheduleItem> BaseItems { get; set; } = new List<DoorWindowScheduleItem>();
         public List<DoorWindowFloorSourcePreference> FloorSources { get; set; } = new List<DoorWindowFloorSourcePreference>();
+        public List<string> RemovedRows { get; set; } = new List<string>();
     }
 
     public sealed class DoorWindowFloorSourcePreference
@@ -139,6 +142,7 @@ namespace BatchPdfPublisher.Models
         public string SourceColumnName { get; set; }
         public string SourceLabel { get; set; }
         public string CadRegistrationStoreyId { get; set; }
+        public string[] CadRegistrationFloorNames { get; set; }
         public string CadRegistrationNameOverride { get; set; }
         public int? CadRegistrationCountOverride { get; set; }
         public List<DoorWindowScheduleItem> Items { get; set; } = new List<DoorWindowScheduleItem>();
@@ -195,7 +199,13 @@ namespace BatchPdfPublisher.Models
             item.CustomColumnWidths = CustomColumnWidths;
             item.CustomRowHeights = CustomRowHeights;
             var layout = DoorWindowElevationGeometryBuilder.ParseCellLayout(CustomCellLayout);
-            if (layout.Count > 0)
+            if (DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item)
+                && DoorWindowElevationGeometryBuilder.FitSashLayout(item, CustomCellLayout, out var fitted, out var heldWidths))
+            {
+                item.CustomCellLayout = fitted;
+                item.DivisionFitNote = heldWidths ? null : "固定分格无法吸收尺寸差，开启扇已调整";
+            }
+            else if (layout.Count > 0)
             {
                 var oldWidth = 0d; var oldHeight = 0d; foreach (var cell in layout) { oldWidth = Math.Max(oldWidth, cell.Right); oldHeight = Math.Max(oldHeight, cell.Top); }
                 var gap = HasInstallationGap ? InstallationGap : 0d; var newWidth = item.Width - gap * 2d; var newHeight = item.Height - gap * 2d;

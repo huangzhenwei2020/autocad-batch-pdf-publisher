@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -47,6 +47,147 @@ namespace BatchPdfPublisher.Models
 
     public static class DoorWindowElevationGeometryBuilder
     {
+        public static bool UsesSashWidthPriority(DoorWindowScheduleItem item)
+        {
+            switch (item.ElevationType)
+            {
+                case "门联窗": case "门连窗": case "普通窗": case "推拉门": case "凸窗": return true;
+                default:
+                    var code = (item.Code ?? "").Trim().ToUpperInvariant();
+                    return code.StartsWith("MLC", StringComparison.Ordinal) || code.StartsWith("TLM", StringComparison.Ordinal)
+                        || code.StartsWith("TC", StringComparison.Ordinal);
+            }
+        }
+
+        private static bool HasHorizontalOpening(DoorWindowLayoutCell cell)
+        {
+            var mode = cell.Opening ?? "";
+            return !cell.IsDeleted && (mode.Contains("平开") || mode.Contains("推拉"));
+        }
+
+        public static bool FitSashLayout(DoorWindowScheduleItem item, string layout, out string fitted, out bool heldWidths)
+        {
+            fitted = layout;
+            heldWidths = true;
+            var cells = ParseCellLayout(layout);
+            var gap = item.HasInstallationGap ? item.InstallationGap : 0d;
+            var width = item.Width - gap * 2d;
+            var height = item.Height - gap * 2d;
+            if (cells.Count == 0 || !(width > 0d) || !(height > 0d) || double.IsInfinity(width) || double.IsInfinity(height)
+                || cells.Any(cell => new[] { cell.Left, cell.Right, cell.Bottom, cell.Top }
+                    .Any(value => double.IsNaN(value) || double.IsInfinity(value)))) return false;
+            var oldWidth = cells.Max(cell => cell.Right);
+            var oldHeight = cells.Max(cell => cell.Top);
+            if (oldWidth <= 0d || oldHeight <= 0d) return false;
+
+            var sashes = cells.Where(HasHorizontalOpening).ToList();
+            var edges = sashes.SelectMany(cell => new[] { cell.Left, cell.Right })
+                .Concat(new[] { 0d, oldWidth }).Distinct().OrderBy(value => value).ToArray();
+            var locked = new bool[edges.Length - 1];
+            var lockedWidth = 0d;
+            for (var index = 0; index < locked.Length; index++)
+            {
+                locked[index] = sashes.Any(cell => cell.Left <= edges[index] && cell.Right >= edges[index + 1]);
+                if (locked[index]) lockedWidth += edges[index + 1] - edges[index];
+            }
+
+            var sashScale = width / oldWidth;
+            var fixedScale = sashScale;
+            var fixedWidth = oldWidth - lockedWidth;
+            if (lockedWidth > .001 && fixedWidth > .001)
+            {
+                // Find the closest feasible total sash width. Each cell must still have at least 1 mm.
+                var minimum = 0d;
+                var maximum = width;
+                foreach (var cell in cells.Where(cell => !cell.IsDeleted))
+                {
+                    var rigid = LockedLength(cell.Left, cell.Right);
+                    var rigidShare = rigid / lockedWidth;
+                    var variableShare = (cell.Right - cell.Left - rigid) / fixedWidth;
+                    var gradient = rigidShare - variableShare;
+                    var required = 1d - variableShare * width;
+                    if (gradient > 1e-9) minimum = Math.Max(minimum, required / gradient);
+                    else if (gradient < -1e-9) maximum = Math.Min(maximum, required / gradient);
+                    else if (required > 1e-6) return false;
+                }
+                if (minimum > maximum) return false;
+                var newLockedWidth = Math.Max(minimum, Math.Min(maximum, lockedWidth));
+                sashScale = newLockedWidth / lockedWidth;
+                fixedScale = (width - newLockedWidth) / fixedWidth;
+            }
+            heldWidths = sashes.All(cell => Math.Abs((cell.Right - cell.Left) * (sashScale - 1d)) < .001);
+            foreach (var cell in cells)
+            {
+                cell.Left = Map(cell.Left);
+                cell.Right = Map(cell.Right);
+                cell.Bottom *= height / oldHeight;
+                cell.Top *= height / oldHeight;
+            }
+            AlignTopLights(cells);
+            var serialized = SerializeCellLayout(cells);
+            try { ValidateCellLayout(ParseCellLayout(serialized), width, height); }
+            catch (InvalidOperationException) { return false; }
+            fitted = serialized;
+            return true;
+
+            double Map(double coordinate)
+            {
+                var rigid = LockedLength(0d, coordinate);
+                return rigid * sashScale + (coordinate - rigid) * fixedScale;
+            }
+
+            double LockedLength(double left, double right)
+            {
+                var length = 0d;
+                for (var index = 0; index < locked.Length; index++)
+                    if (locked[index]) length += Math.Max(0d, Math.Min(right, edges[index + 1]) - Math.Max(left, edges[index]));
+                return length;
+            }
+        }
+
+        public static void AlignTopLights(IList<DoorWindowLayoutCell> cells)
+        {
+            const double tolerance = .001d;
+            var sashes = cells.Where(HasHorizontalOpening).ToList();
+            var rows = cells.Where(cell => !cell.IsDeleted && !cell.IsDoor && !HasHorizontalOpening(cell))
+                .GroupBy(cell => new { cell.Bottom, cell.Top }).ToList();
+            foreach (var row in rows)
+            {
+                var sorted = row.OrderBy(cell => cell.Left).ToList();
+                for (var start = 0; start < sorted.Count;)
+                {
+                    var end = start + 1;
+                    while (end < sorted.Count && Math.Abs(sorted[end].Left - sorted[end - 1].Right) <= tolerance) end++;
+                    var run = sorted.GetRange(start, end - start);
+                    start = end;
+                    var left = run[0].Left;
+                    var right = run[run.Count - 1].Right;
+                    var below = sashes.Where(cell => Math.Abs(cell.Top - row.Key.Bottom) <= tolerance
+                        && cell.Left >= left - tolerance && cell.Right <= right + tolerance).ToList();
+                    if (below.Count == 0) continue;
+                    var original = run.Select(cell => cell.Right).ToList();
+                    var boundaries = original.Where(x => !below.Any(cell => x > cell.Left + tolerance && x < cell.Right - tolerance))
+                        .Concat(below.SelectMany(cell => new[] { cell.Left, cell.Right })).Concat(new[] { left, right })
+                        .Where(x => x >= left && x <= right).Distinct().OrderBy(x => x).ToList();
+                    var edges = new List<double>();
+                    foreach (var boundary in boundaries)
+                        if (edges.Count == 0 || boundary - edges[edges.Count - 1] > tolerance) edges.Add(boundary);
+                    if (edges.Count == run.Count + 1 && original.Zip(edges.Skip(1), (old, next) => Math.Abs(old - next) <= tolerance).All(same => same))
+                        continue;
+                    if (edges.Zip(edges.Skip(1), (a, b) => b - a).Any(value => value < 1d)) continue;
+                    foreach (var cell in run) cells.Remove(cell);
+                    for (var index = 1; index < edges.Count; index++)
+                    {
+                        var x1 = edges[index - 1];
+                        var x2 = edges[index];
+                        var source = run.OrderByDescending(cell => Math.Min(x2, cell.Right) - Math.Max(x1, cell.Left)).First();
+                        cells.Add(new DoorWindowLayoutCell { Left = x1, Right = x2, Bottom = row.Key.Bottom,
+                            Top = row.Key.Top, Opening = source.Opening, Material = source.Material });
+                    }
+                }
+            }
+        }
+
         private sealed class BoundaryEdge
         {
             public double X1, Y1, X2, Y2, NormalX, NormalY;

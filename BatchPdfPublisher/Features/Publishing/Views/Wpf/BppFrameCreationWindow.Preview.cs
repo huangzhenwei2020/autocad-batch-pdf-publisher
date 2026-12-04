@@ -29,11 +29,11 @@ namespace BatchPdfPublisher.Views
             _framePreviewTimer.Tick += (sender, args) =>
             {
                 _framePreviewTimer.Stop();
-                if (!IsCadBusy && IsVisible && FrameTabs.SelectedIndex == 1) LoadRegisteredPreview();
+                if (!IsCadBusy && IsVisible && IsRegisteredMode) LoadRegisteredPreview();
             };
             IsVisibleChanged += (sender, args) =>
             {
-                if (IsVisible && FrameTabs.SelectedIndex == 1) QueueRegisteredPreview();
+                if (IsVisible && IsRegisteredMode) QueueRegisteredPreview();
                 else _framePreviewTimer.Stop();
             };
             Closed += (sender, args) => _framePreviewTimer.Stop();
@@ -68,26 +68,43 @@ namespace BatchPdfPublisher.Views
         private void FrameTab_Changed(object sender, SelectionChangedEventArgs e)
         {
             if (_loading || !ReferenceEquals(e.Source, FrameTabs)) return;
-            if (FrameTabs.SelectedIndex == 1) QueueRegisteredPreview();
-            else RefreshPreview();
+            if (IsRegisteredMode) QueueRegisteredPreview();
+            else
+            {
+                _projectInfo.Visibility = PreviewVisibility.Collapsed;
+                ProjectInfoHost.Margin = new Thickness(0);
+                RefreshPreview();
+            }
         }
 
         private void QueueRegisteredPreview()
         {
             if (_loading || !IsVisible) return;
+            if (!IsRegisteredMode) return;
             var frame = Frames.SelectedItem as FrameDefinition;
+            _projectInfo.SetFrame(frame, Value("InsertScope." + _frameListProjectId, ""));
+            ProjectInfoHost.Margin = frame == null ? new Thickness(0) : new Thickness(0, PanelInset.Top, 0, 0);
+            _projectInfo.Visibility = frame == null ? PreviewVisibility.Collapsed : PreviewVisibility.Visible;
             var range = FrameLayoutRangeService.Describe(frame);
-            FrameInfo.Text = frame == null ? "请选择已登记图框" : frame.SelectionName + "\n" + frame.Note + "\n排版范围  " + range;
+            PreviewTitle.Text = frame?.FrameListName ?? "图框预览";
+            PreviewTitle.ToolTip = frame?.SelectionName;
+            FrameInfo.Text = frame == null ? "" : "排版范围  " + range;
             FrameInfo.ToolTip = frame == null ? null : string.Join("\n", new[]
             {
+                "排版范围  " + range,
                 "子项目  " + SelectAttribute(frame.BuildingAttributeTag, frame.DefaultBuilding),
                 "图号  " + SelectAttribute(frame.SheetNumberAttributeTag, frame.DefaultSheetNumber),
                 "图名  " + SelectAttribute(frame.SheetNameAttributeTag, frame.DefaultSheetName),
                 "打印比例  " + SelectAttribute(frame.PrintScaleAttributeTag, frame.DefaultPrintScale),
                 "序号／页码  " + SelectAttribute(frame.PageNumberAttributeTag, frame.DefaultPageNumber)
             });
-            SizeInfo.Text = frame == null ? "" :
-                frame.PaperDisplay + " · " + frame.PaperOrientation + " · 默认比例 " + frame.DefaultPrintScale;
+            SizeInfo.Text = frame == null ? "" : string.Join("   ·   ", new[]
+            {
+                frame.PaperDisplay, frame.PaperOrientation,
+                string.IsNullOrWhiteSpace(frame.DefaultPrintScale) ? null : "默认比例 " + frame.DefaultPrintScale,
+                frame.Note
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            SizeInfo.ToolTip = SizeInfo.Text;
             DisplayGeometry(null, frame == null ? "请选择图框" : "正在读取图框预览…");
             _framePreviewTimer.Stop();
             if (frame != null) _framePreviewTimer.Start();
@@ -143,12 +160,16 @@ namespace BatchPdfPublisher.Views
         private void ShowNewFrameGeometry()
         {
             _framePreviewTimer.Stop();
+            PreviewTitle.Text = "新建图框预览";
+            PreviewTitle.ToolTip = null;
+            SizeInfo.ToolTip = null;
             FrameInfo.ToolTip = null;
             FrameInfo.Text = _newFrameParts == null ? "可在 CAD 中框选对象预览。" : "当前框选的图框对象";
             if (_newFrameParts == null)
             {
                 PaperOutlinePreview.Visibility = PreviewVisibility.Visible;
                 _frameView.Visibility = PreviewVisibility.Collapsed;
+                ZoomInPreview.IsEnabled = ZoomOutPreview.IsEnabled = false;
             }
             else DisplayGeometry(_newFrameParts, _newFrameParts.Count == 0 ? "未找到可预览图元" : null);
         }
@@ -158,6 +179,7 @@ namespace BatchPdfPublisher.Views
             PaperOutlinePreview.Visibility = PreviewVisibility.Collapsed;
             _frameView.Visibility = PreviewVisibility.Visible;
             _frameView.Parts = parts;
+            ZoomInPreview.IsEnabled = ZoomOutPreview.IsEnabled = parts?.Count > 0;
             _frameView.Range = Rect.Empty;
             _frameView.Error = message;
             _frameView.ToolTip = null;
@@ -166,5 +188,12 @@ namespace BatchPdfPublisher.Views
         }
 
         private void FitPreview_Click(object sender, RoutedEventArgs e) => _frameView.ResetView();
+
+        private void ZoomPreview_Click(object sender, RoutedEventArgs e)
+        {
+            var button = (Button)sender;
+            var delta = (string)button.Tag == "120" ? 120 : -120;
+            _frameView.ZoomAt(new Point(_frameView.ActualWidth / 2, _frameView.ActualHeight / 2), delta);
+        }
     }
 }

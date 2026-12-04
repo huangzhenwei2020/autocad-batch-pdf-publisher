@@ -44,6 +44,7 @@ namespace BatchPdfPublisher.Models
         internal string CompanyName { get; set; }
 
         public string SelectionName => IsCompanyFrame ? (CompanyName + " · " + DisplayName) : DisplayName;
+        public string FrameListName => IsCompanyFrame ? CompanyName + " · " + BlockName : BlockName;
 
         internal FrameDefinition Copy() => (FrameDefinition)MemberwiseClone();
 

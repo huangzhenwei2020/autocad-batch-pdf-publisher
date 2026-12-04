@@ -55,18 +55,22 @@ namespace BatchPdfPublisher.Services
             return true;
         }
 
-        public static bool InsertRegisteredFrame(Document document, FrameDefinition frame, int drawingScale)
+        public static bool InsertRegisteredFrame(Document document, FrameDefinition frame, int drawingScale) =>
+            InsertRegisteredFrame(document, frame, drawingScale, null);
+
+        internal static bool InsertRegisteredFrame(Document document, FrameDefinition frame, int drawingScale, FrameProjectTitle title)
         {
             if (document == null) return false;
             if (frame == null || string.IsNullOrWhiteSpace(frame.BlockName))
                 throw new InvalidOperationException("请选择已登记的图框。");
             if (drawingScale <= 0) throw new InvalidOperationException("图框比例必须是大于 0 的整数。");
 
+            var point = document.Editor.GetPoint("\n指定登记图框左下角插入点: ");
+            if (point.Status != PromptStatus.OK) return false;
+            title?.VerifyCurrent();
             var templateTiming = System.Diagnostics.Stopwatch.StartNew();
             var definitionId = FrameTemplateStore.EnsureAvailable(document, frame);
             var templateMilliseconds = templateTiming.ElapsedMilliseconds;
-            var point = document.Editor.GetPoint("\n指定登记图框左下角插入点: ");
-            if (point.Status != PromptStatus.OK) return false;
 
             var insertionTiming = System.Diagnostics.Stopwatch.StartNew();
             using (AcquireWriteLock(document))
@@ -75,6 +79,7 @@ namespace BatchPdfPublisher.Services
                 var database = document.Database;
                 var frameLayerId = DraftingStandardService.EnsureFrameLayer(database, transaction);
                 var definition = (BlockTableRecord)transaction.GetObject(definitionId, OpenMode.ForRead);
+                title?.VerifyAttributes(definition, transaction);
                 var placement = FrameBlockPlacementService.Measure(definition, transaction, frame, drawingScale);
                 var reference = new BlockReference(placement.PositionForLowerLeft(point.Value), definitionId)
                 {
@@ -93,24 +98,39 @@ namespace BatchPdfPublisher.Services
                     attribute.SetAttributeFromBlock(attributeDefinition, reference.BlockTransform);
                     attribute.LayerId = frameLayerId;
                     var tag = (attributeDefinition.Tag ?? string.Empty).Trim();
-                    var value = attributeDefinition.TextString;
-                    if (TagMatches(tag, frame.PrintScaleAttributeTag, "比例", "SCALE", "PRINTSCALE", "PRINT_SCALE")) value = "1:" + drawingScale;
-                    else if (TagMatches(tag, frame.BuildingAttributeTag, "子项目名称")) value = PreferDefault(frame.DefaultBuilding, value);
-                    else if (TagMatches(tag, frame.SheetNumberAttributeTag, "图号")) value = PreferDefault(frame.DefaultSheetNumber, value);
-                    else if (TagMatches(tag, frame.PageNumberAttributeTag, FramePageNumber.Tags)) value = PreferDefault(frame.DefaultPageNumber, value);
-                    else if (TagMatches(tag, frame.SheetNameAttributeTag, "图纸名称", "图名")) value = PreferDefault(frame.DefaultSheetName, value);
-                    attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
+                    if (title?.Apply(attribute, tag) != true)
+                        attribute.TextString = DefaultTitleValue(frame, drawingScale, tag, attributeDefinition.TextString);
                     reference.AttributeCollection.AppendAttribute(attribute);
                     transaction.AddNewlyCreatedDBObject(attribute, true);
                 }
 
                 FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
                     point.Value, placement.DefinitionWidth * placement.Factor, placement.DefinitionHeight * placement.Factor);
+                title?.Write(reference, transaction);
                 transaction.Commit();
             }
             LogInsertion("frame=" + frame.BlockName + " scale=1:" + drawingScale + " templateMs=" + templateMilliseconds + " insertMs=" + insertionTiming.ElapsedMilliseconds + " drawing=" + (document.Database.Filename ?? string.Empty));
             document.Editor.WriteMessage("\n已插入登记图框“" + frame.DisplayName + "”，比例 1:" + drawingScale + "。\n");
             return true;
+        }
+
+        internal static string DefaultTitleValue(FrameDefinition frame, int scale, string tag, string original)
+        {
+            var value = original;
+            if (TagMatches(tag, frame.PrintScaleAttributeTag, "比例", "SCALE", "PRINTSCALE", "PRINT_SCALE")) value = "1:" + scale;
+            else if (TagMatches(tag, frame.BuildingAttributeTag, "子项目名称")) value = PreferDefault(frame.DefaultBuilding, value);
+            else if (TagMatches(tag, frame.SheetNumberAttributeTag, "图号")) value = PreferDefault(frame.DefaultSheetNumber, value);
+            else if (TagMatches(tag, frame.PageNumberAttributeTag, FramePageNumber.Tags)) value = PreferDefault(frame.DefaultPageNumber, value);
+            else if (TagMatches(tag, frame.SheetNameAttributeTag, "图纸名称", "图名")) value = PreferDefault(frame.DefaultSheetName, value);
+            return string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
+        }
+
+        internal static bool IsReservedTitleTag(FrameDefinition frame, string tag)
+        {
+            return TagMatches(tag, frame.PrintScaleAttributeTag, "比例", "SCALE", "PRINTSCALE", "PRINT_SCALE")
+                || TagMatches(tag, frame.SheetNumberAttributeTag, "图号")
+                || TagMatches(tag, frame.PageNumberAttributeTag, FramePageNumber.Tags)
+                || TagMatches(tag, frame.SheetNameAttributeTag, "图纸名称", "图名");
         }
 
         public static bool InsertCenteredProperty(Document document, string property, string font, double height, double widthFactor, Autodesk.AutoCAD.Colors.Color color)

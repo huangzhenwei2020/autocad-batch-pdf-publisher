@@ -31,6 +31,7 @@ namespace BatchPdfPublisher.Services
             F("line_correction", "线条校正", "WLLINECORRECT", "XTJZ", "制图与标注", "直", "按角度容差将直线和多段线逐段校正为水平或垂直，以线段中点为基点，保持公共顶点连接；可将顶点 Z 归零。", null, "线条校正"),
             F("dimension_edit", "连续尺寸编辑", "WLDIMEDIT", null, "制图与标注", "尺", "进入尺寸编辑模式：原生直线尺寸增补、零段合并和整串移动；支持斜向尺寸。", null, "尺寸编辑"),
             F("door_window", "门窗立面", "MCLM", "MCLM", "建筑工具", "窗", "读取门窗表，校验编号和洞口尺寸，并批量设置门窗立面分格与开启参数。", null, "门窗立面"),
+            F("door_window_pick", "框选新建门窗", "WLMCXJ", "MCXJ", "建筑工具", "框", "框选洞口两角确定宽高，编辑分格后在原位生成单樘门窗立面。", null, "框选门窗"),
             F("detail_layout", "大样排版", "WLDYLAYOUT", "DYPB", "建筑工具", "排", "逐个框选大样并自动计算边界，在登记图框中拖拽排序和分页排版。", null, "大样排版"),
             F("line_vision", "图像转 CAD", "LINEVISION", "TXC", "建筑工具", "绘", "识别建筑线稿、扫描图或截图中的线条，预览确认后生成可编辑 CAD 图元。", "TXC", "图像转绘"),
             F("room_rename", "房间改名", "FJGM", "FJGM", "建筑工具", "房", "以一个天正房间为样板，批量修改匹配房间的名称。", null, "房间改名"),

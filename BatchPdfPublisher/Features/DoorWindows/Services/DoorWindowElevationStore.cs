@@ -11,43 +11,83 @@ namespace BatchPdfPublisher.Services
     {
         private const string FileName = "door-window-elevation-settings.json";
         private const string SessionFileName = "door-window-elevation-session.json";
+        private readonly ProjectProfile _sessionProject;
         private static string PathName { get { return UserDataPaths.SettingsFile(FileName); } }
-        private static string SessionPathName { get { return UserDataPaths.SettingsFile(SessionFileName); } }
+        private static string SessionPath(ProjectProfile project) => UserDataPaths.SettingsFile("door-window-elevation-session-" + ProjectFileKey(project) + ".json");
+
+        public DoorWindowElevationStore(ProjectProfile sessionProject = null) => _sessionProject = sessionProject;
 
         public DoorWindowElevationSession LoadSession()
         {
             try
             {
-                if (!File.Exists(SessionPathName)) return null;
-                using (var stream = File.OpenRead(SessionPathName))
+                var project = _sessionProject;
+                var path = SessionPath(project);
+                var legacy = !File.Exists(path);
+                if (legacy) path = UserDataPaths.SettingsFile(SessionFileName);
+                if (!File.Exists(path)) return null;
+                using (var stream = File.OpenRead(path))
                 {
                     var session = (DoorWindowElevationSession)new DataContractJsonSerializer(typeof(DoorWindowElevationSession)).ReadObject(stream);
-                    var projectName = new PublishPlanStore().GetActiveProject()?.Name ?? "默认项目";
-                    return session != null && string.Equals(session.ProjectName, projectName, StringComparison.OrdinalIgnoreCase) ? session : null;
+                    return !legacy || string.Equals(session?.ProjectName, project?.Name ?? "默认项目", StringComparison.OrdinalIgnoreCase) ? session : null;
                 }
             }
             catch { return null; }
         }
 
         public void SaveSession(bool floorStatistics, string baseSourceHandle, IEnumerable<DoorWindowScheduleItem> baseItems,
-            IEnumerable<DoorWindowFloorSourcePreference> floorSources, bool floorSourcesCleared, bool baseSourceWasLayered)
+            IEnumerable<DoorWindowFloorSourcePreference> floorSources, bool floorSourcesCleared, bool baseSourceWasLayered,
+            IEnumerable<string> removedRows = null)
         {
-            var projectName = new PublishPlanStore().GetActiveProject()?.Name ?? "默认项目";
+            var project = _sessionProject;
             var items = (baseItems ?? Enumerable.Empty<DoorWindowScheduleItem>()).Where(x => x != null).ToList();
-            var existing = LoadSession();
-            if (!floorSourcesCleared && items.Count == 0 && existing != null && existing.BaseItems != null && existing.BaseItems.Count > 0)
-                items = existing.BaseItems;
+            if (!floorSourcesCleared && items.Count == 0)
+                items = LoadSession()?.BaseItems ?? items;
             var session = new DoorWindowElevationSession
             {
-                ProjectName = projectName,
+                ProjectName = project?.Name ?? "默认项目",
                 FloorStatistics = floorStatistics,
                 FloorSourcesCleared = floorSourcesCleared,
                 BaseSourceWasLayered = baseSourceWasLayered,
                 BaseSourceHandle = baseSourceHandle,
                 BaseItems = items,
-                FloorSources = (floorSources ?? Enumerable.Empty<DoorWindowFloorSourcePreference>()).ToList()
+                FloorSources = (floorSources ?? Enumerable.Empty<DoorWindowFloorSourcePreference>()).ToList(),
+                RemovedRows = (removedRows ?? Enumerable.Empty<string>()).ToList()
             };
-            using (var stream = File.Create(SessionPathName)) new DataContractJsonSerializer(typeof(DoorWindowElevationSession)).WriteObject(stream, session);
+            WriteJson(SessionPath(project), session);
+        }
+
+        private static string ProjectFileKey(ProjectProfile project) =>
+            Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(ProjectSyncProjectionStore.ProjectId(project)))
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        internal static string ManualRowsPath(ProjectProfile project) => UserDataPaths.SettingsFile("door-window-manual-" + ProjectFileKey(project) + ".json");
+
+        internal static List<DoorWindowScheduleItem> LoadManualRows(string path)
+        {
+            if (!File.Exists(path)) return new List<DoorWindowScheduleItem>();
+            using (var stream = File.OpenRead(path))
+                return (List<DoorWindowScheduleItem>)new DataContractJsonSerializer(typeof(List<DoorWindowScheduleItem>)).ReadObject(stream)
+                    ?? new List<DoorWindowScheduleItem>();
+        }
+
+        internal static void SaveManualRows(string path, List<DoorWindowScheduleItem> rows)
+            => WriteJson(path, rows);
+
+        private static void WriteJson<T>(string path, T value)
+        {
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = File.Create(temporary))
+                    new DataContractJsonSerializer(typeof(T)).WriteObject(stream, value);
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
         }
 
         public List<DoorWindowElevationPreference> LoadForActiveProject()
@@ -73,6 +113,16 @@ namespace BatchPdfPublisher.Services
                     all.Add(preference);
                 }
                 preference.ElevationType = item.ElevationType;
+                if (DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item))
+                {
+                    preference.SourceOpeningCode = DoorWindowElevationSuggestionService.SashFamilyCode(item);
+                    preference.IsSashDivisionReference = item.IsSashDivisionReference;
+                }
+                else
+                {
+                    preference.SourceOpeningCode = null;
+                    preference.IsSashDivisionReference = false;
+                }
                 preference.DivisionPreset = item.DivisionPreset;
                 preference.OpeningMode = item.OpeningMode;
                 preference.HasInstallationGap = item.HasInstallationGap;

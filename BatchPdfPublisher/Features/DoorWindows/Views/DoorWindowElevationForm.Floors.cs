@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -9,6 +10,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using Autodesk.AutoCAD.DatabaseServices;
+using BatchPdfPublisher.Features.BuildingModel.Services;
 using BatchPdfPublisher.Models;
 using BatchPdfPublisher.Services;
 using static BatchPdfPublisher.Views.DoorWindowWpfUi;
@@ -35,6 +37,54 @@ namespace BatchPdfPublisher.Views
         }
 
         private static bool SameFloor(string a, string b) => string.Equals(a, b, StringComparison.CurrentCultureIgnoreCase);
+        private static bool IsRegisteredSource(FloorScheduleSource floor) =>
+            floor.CadRegistrationStoreyId != null || floor.SourceLabel == "楼层登记";
+
+        private static IEnumerable<string> FloorKeys(string name)
+        {
+            var cleaned = Regex.Replace((name ?? "").Normalize(System.Text.NormalizationForm.FormKC), @"\s+", "").ToUpperInvariant();
+            foreach (var label in cleaned.Split(new[] { '、', ',', '，' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var range = Regex.Match(label, @"^(\d+)(?:层)?[~～至\-—](\d+)层$");
+                if (range.Success && int.TryParse(range.Groups[1].Value, out var first) && int.TryParse(range.Groups[2].Value, out var last)
+                    && Math.Abs((long)last - first) < 999)
+                {
+                    foreach (var level in Enumerable.Range(Math.Min(first, last), Math.Abs(last - first) + 1))
+                        yield return level.ToString(CultureInfo.InvariantCulture) + "层";
+                    continue;
+                }
+                if (label == "首层" || label == "底层") { yield return "1层"; continue; }
+                if (label == "屋顶层" || label == "屋面层" || label == "顶层") { yield return "屋顶层"; continue; }
+                var single = Regex.Match(label, @"^(\d+|[一二三四五六七八九十]{1,3})层$");
+                if (single.Success && TryFloorNumber(single.Groups[1].Value, out var number))
+                    yield return number.ToString(CultureInfo.InvariantCulture) + "层";
+                else yield return label;
+            }
+        }
+
+        private static bool TryFloorNumber(string value, out int number)
+        {
+            if (int.TryParse(value, out number)) return true;
+            const string digits = "〇一二三四五六七八九";
+            var parts = value.Split('十');
+            if (parts.Length == 1)
+            {
+                number = value.Length == 1 ? digits.IndexOf(value[0]) : -1;
+                return number > 0;
+            }
+            if (parts.Length != 2 || parts.Any(part => part.Length > 1)) return false;
+            var tens = parts[0].Length == 0 ? 1 : digits.IndexOf(parts[0][0]);
+            var units = parts[1].Length == 0 ? 0 : digits.IndexOf(parts[1][0]);
+            number = tens * 10 + units;
+            return tens > 0 && units >= 0;
+        }
+
+        private static IEnumerable<string> CoveredFloors(FloorScheduleSource floor) =>
+            FloorKeys(floor.FloorName).Concat(FloorKeys(floor.SourceColumnName))
+                .Concat((floor.CadRegistrationFloorNames ?? Array.Empty<string>()).SelectMany(FloorKeys));
+
+        private static bool FloorsOverlap(FloorScheduleSource first, FloorScheduleSource second) =>
+            CoveredFloors(first).Intersect(CoveredFloors(second), StringComparer.OrdinalIgnoreCase).Any();
 
         private void RefreshFloorView()
         {
@@ -46,6 +96,7 @@ namespace BatchPdfPublisher.Views
             _floorSourcesButton.Content = _floorSources.Count == 0 ? "楼层来源" : $"楼层来源 · {_floorSources.Count}";
             var matrix = _showFloorStatistics && _floorSources.Count > 0;
             _baseColumns[3].Header = matrix ? "合计" : "数量";
+            _baseColumns[3].Width = matrix ? new DataGridLength(66) : new DataGridLength(.65, DataGridLengthUnitType.Star);
             for (var index = 4; index < _baseColumns.Length; index++)
                 _baseColumns[index].Visibility = _showDetails || (!matrix && index < 7) ? Visibility.Visible : Visibility.Collapsed;
             foreach (var column in _matrixColumns) _grid.Columns.Remove(column);
@@ -79,7 +130,7 @@ namespace BatchPdfPublisher.Views
                 {
                     Header = header, Binding = new Binding(path + (floor.FloorCount > 1 ? ".DisplayText" : ".TotalQuantity"))
                         { Mode = BindingMode.OneWay, FallbackValue = 0 },
-                    IsReadOnly = true, CanUserSort = false, MinWidth = 99, Width = new DataGridLength(1, DataGridLengthUnitType.Star),
+                    IsReadOnly = true, CanUserSort = false, MinWidth = 99, Width = new DataGridLength(99),
                     ElementStyle = style
                 };
                 _grid.Columns.Insert(index + 3, column);
@@ -88,13 +139,15 @@ namespace BatchPdfPublisher.Views
             }
         }
 
-        private static string ShortSource(FloorScheduleSource floor) => floor.SourceLabel == "楼层登记" ? "登记" : "CAD";
+        private static string ShortSource(FloorScheduleSource floor) => IsRegisteredSource(floor) ? "登记" : "门窗表";
 
         private void OpenFloorSources()
         {
             var body = new StackPanel { Margin = new Thickness(12) };
             var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 7) };
-            actions.Children.Add(Button("拾取楼层表", () => PickFloorSource(), "Plus"));
+            actions.Children.Add(Button("手动建立楼层", CreateManualFloor, "Plus", true));
+            actions.Children.Add(Button("楼层登记管理…", OpenRegistrationWorkspace, "Gear"));
+            actions.Children.Add(Button("拾取楼层表", () => PickFloorSource(), "Select"));
             actions.Children.Add(Button("加载楼层登记", () =>
             {
                 _floorPopup.IsOpen = false;
@@ -103,7 +156,7 @@ namespace BatchPdfPublisher.Views
             body.Children.Add(actions);
             if (_floorSources.Count == 0)
             {
-                body.Children.Add(Text("尚未添加楼层来源。可在 CAD 中拾取楼层门窗表，或加载项目楼层登记。", 13, true));
+                body.Children.Add(Text("手动建立楼层后拾取对应的门窗表。也可在楼层登记管理中建立模型楼层并登记 CAD 平面。", 13, true));
             }
             else
             {
@@ -123,17 +176,100 @@ namespace BatchPdfPublisher.Views
                 var scroll = Scroll(list); scroll.MaxHeight = 280; body.Children.Add(scroll);
                 UpdateList();
             }
-            ShowFloorPopup(_floorSourcesButton, "楼层来源", body, 354);
+            ShowFloorPopup(_floorSourcesButton, "楼层来源", body, 420);
         }
 
-        private void ShowFloorEditor(FrameworkElement target, FloorScheduleSource floor, bool add = false, FloorScheduleSource replacing = null)
+        private string NextManualFloorName() => Enumerable.Range(1, 999)
+            .Select(index => index + "层")
+            .FirstOrDefault(name => !_floorSources.Any(floor => CoveredFloors(floor).Contains(name))) ?? "";
+
+        private void CreateManualFloor()
+        {
+            ShowFloorEditor(_floorSourcesButton, new FloorScheduleSource
+                { FloorName = NextManualFloorName(), FloorCount = 1, SourceLabel = "CAD 门窗表" }, add: true, pickAfterNaming: true);
+        }
+
+        private void OpenRegistrationWorkspace()
+        {
+            _floorPopup.IsOpen = false;
+            if (_closed || !ReferenceEquals(Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument, _document))
+            { _status.Text = "请切回打开门窗立面的图纸后再登记楼层。"; return; }
+            TianzhengBuildingProbeService.Execute(_document, registration: true);
+            var workspace = CadModelWorkspaceService.FindWindow(_document);
+            if (workspace == null) return;
+            workspace.FocusRegistrationPage();
+            workspace.Closed += (sender, args) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_closed) return;
+                Resume();
+                if (!ReferenceEquals(Autodesk.AutoCAD.ApplicationServices.Application.DocumentManager.MdiActiveDocument, _document)) return;
+                if (!LoadRegisteredFloors(returningFromWorkspace: true))
+                    _status.Text = "暂无可用楼层登记。可先在登记管理中保存楼层和 CAD 平面。";
+            }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+            Hide();
+            workspace.Activate();
+        }
+
+        private void MergeRegisteredSources(DoorWindowScheduleReadResult source, bool returningFromWorkspace)
+        {
+            var sameModel = _registeredSource != null
+                && string.Equals(_registeredSource.Diagnostic, source.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            if (returningFromWorkspace && sameModel && _registeredSource.CadRegistrationVersion == source.CadRegistrationVersion
+                && _registeredSource.FloorColumns.Select(ColumnIdentity).SequenceEqual(source.FloorColumns.Select(ColumnIdentity))) return;
+
+            var preferences = _store.LoadForActiveProject();
+            var oldRegistered = _floorSources.Where(IsRegisteredSource).ToList();
+            var incoming = source.FloorColumns.Select(column => ReadFloorSource(source, column, preferences)).ToList();
+            if (sameModel)
+            {
+                foreach (var floor in incoming)
+                {
+                    var old = oldRegistered.FirstOrDefault(item => SameFloor(item.CadRegistrationStoreyId, floor.CadRegistrationStoreyId));
+                    if (old == null) continue;
+                    if (!SameFloor(old.FloorName, old.SourceColumnName)) floor.FloorName = old.FloorName;
+                    if (old.FloorCount != old.CadRegistrationFloorCount) floor.FloorCount = old.FloorCount;
+                }
+            }
+
+            var manual = _floorSources.Where(floor => !IsRegisteredSource(floor)).ToList();
+            var skipped = incoming.Where(floor => manual.Any(other => FloorsOverlap(other, floor))).ToList();
+            var available = incoming.Except(skipped).ToList();
+            var combined = new List<FloorScheduleSource>();
+            foreach (var old in _floorSources)
+            {
+                if (!IsRegisteredSource(old)) { combined.Add(old); continue; }
+                if (!sameModel) continue;
+                var latest = available.FirstOrDefault(floor => SameFloor(old.CadRegistrationStoreyId, floor.CadRegistrationStoreyId));
+                if (latest == null) continue;
+                combined.Add(latest);
+                available.Remove(latest);
+            }
+            combined.AddRange(available);
+            _registeredSource = source;
+            ApplyFloorChange(() =>
+            {
+                _floorSources.Clear();
+                _floorSources.AddRange(combined);
+            });
+            if (skipped.Count > 0)
+                _status.Text = "保留现有门窗表来源，已跳过楼层重叠的登记组 " + string.Join("、", skipped.Select(floor => floor.FloorName)) + "。";
+            else if (!source.UsedCadRegistrationReference)
+                _status.Text = "已加载 " + _floorSources.Count(IsRegisteredSource) + " 个楼层登记来源，标准层按共用登记合并。";
+
+            string ColumnIdentity(DoorWindowFloorColumn column) =>
+                column.CadRegistrationStoreyId + "|" + column.FloorName + "|" + column.FloorCount;
+        }
+
+        private void ShowFloorEditor(FrameworkElement target, FloorScheduleSource floor, bool add = false,
+            FloorScheduleSource replacing = null, bool pickAfterNaming = false)
         {
             var body = new StackPanel { Margin = new Thickness(12) };
             var name = new TextBox { Text = floor.FloorName, MaxLength = 80 };
             var count = new TextBox { Text = floor.FloorCount.ToString(CultureInfo.CurrentCulture) };
             Field(body, "楼层名称", name);
             Field(body, "代表层数", count);
-            body.Children.Add(Text(floor.CadRegistrationStoreyId == null ? "来源  " + floor.SourceLabel
+            body.Children.Add(Text(pickAfterNaming ? "先填写楼层名称和代表层数，再到 CAD 拾取这一层的门窗表。"
+                : floor.CadRegistrationStoreyId == null ? "来源  " + floor.SourceLabel
                 : $"登记楼层  {floor.SourceColumnName}（{floor.CadRegistrationFloorCount} 层）", 12, true));
             name.TextChanged += (s, e) =>
             {
@@ -148,14 +284,23 @@ namespace BatchPdfPublisher.Views
                 actions.Children.Add(Button("移除来源", () => ApplyFloorChange(() => _floorSources.Remove(floor)), "Trash"));
                 actions.Children.Add(Button("重新拾取", () => PickFloorSource(floor), "Select"));
             }
-            var apply = Button("应用", () =>
+            var apply = Button(pickAfterNaming ? "建立并拾取门窗表" : "应用", () =>
             {
                 var label = name.Text.Trim();
                 if (label.Length == 0 || !int.TryParse(count.Text, out var layers) || layers < 1 || layers > 999)
                 { error.Text = "请填写楼层名称和 1～999 的层数。"; return; }
                 var original = replacing ?? floor;
-                if (_floorSources.Any(item => item != original && SameFloor(item.FloorName, label)))
-                { error.Text = "已有同名楼层来源，请使用不同的楼层名称。"; return; }
+                var edited = new FloorScheduleSource { FloorName = label, SourceColumnName = floor.SourceColumnName,
+                    CadRegistrationFloorNames = floor.CadRegistrationFloorNames };
+                if (_floorSources.Any(item => item != original && FloorsOverlap(item, edited)))
+                { error.Text = "已有同层或范围重叠的来源，请先修改或替换原来源。"; return; }
+                if (pickAfterNaming)
+                {
+                    floor.FloorName = label;
+                    floor.FloorCount = layers;
+                    PickFloorSource(manual: floor);
+                    return;
+                }
                 ApplyFloorChange(() =>
                 {
                     floor.FloorName = label;
@@ -171,7 +316,7 @@ namespace BatchPdfPublisher.Views
                 if (e.Key != Key.Enter || !(e.OriginalSource is TextBox)) return;
                 apply.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); e.Handled = true;
             };
-            ShowFloorPopup(target, add ? "添加楼层来源" : "编辑楼层来源", body, 311);
+            ShowFloorPopup(target, pickAfterNaming ? "手动建立楼层" : add ? "添加楼层来源" : "编辑楼层来源", body, 330);
             name.Focus(); name.SelectAll();
         }
 
@@ -204,9 +349,9 @@ namespace BatchPdfPublisher.Views
             }
             else
             {
+                _floorSourcesCleared = true;
                 if (_baseSourceWasLayered)
                 {
-                    _floorSourcesCleared = true;
                     _baseSourceWasLayered = false;
                     _baseSource = new DoorWindowScheduleReadResult { SourceDxfName = "门窗表", Adapter = "未添加楼层来源" };
                 }
@@ -217,9 +362,9 @@ namespace BatchPdfPublisher.Views
         }
 
 #if ACAD_R19
-        private void PickFloorSource(FloorScheduleSource replacing = null)
+        private void PickFloorSource(FloorScheduleSource replacing = null, FloorScheduleSource manual = null)
 #else
-        private async void PickFloorSource(FloorScheduleSource replacing = null)
+        private async void PickFloorSource(FloorScheduleSource replacing = null, FloorScheduleSource manual = null)
 #endif
         {
             _floorPopup.IsOpen = false;
@@ -240,19 +385,40 @@ namespace BatchPdfPublisher.Views
             }
             catch (Exception error) { _status.Text = "拾取楼层表失败：" + error.Message; }
             finally { Resume(); }
-            if (result == null || _closed) return;
+            if (_closed) return;
+            if (result == null)
+            {
+                if (manual != null) ShowFloorEditor(_floorSourcesButton, manual, add: true, pickAfterNaming: true);
+                return;
+            }
+            if (manual != null)
+            {
+                var selectedFloors = new HashSet<string>(FloorKeys(manual.FloorName), StringComparer.OrdinalIgnoreCase);
+                var column = result.FloorColumns.FirstOrDefault(item => selectedFloors.SetEquals(FloorKeys(item.FloorName)));
+                if (result.HasFloorStatistics && column == null)
+                {
+                    _status.Text = "这张表未找到对应楼层。可核对名称，或用「拾取楼层表」导入整张分层表。";
+                    ShowFloorEditor(_floorSourcesButton, manual, add: true, pickAfterNaming: true);
+                    return;
+                }
+                var floor = ReadFloorSource(result, column);
+                floor.FloorName = manual.FloorName;
+                floor.FloorCount = manual.FloorCount;
+                ApplyFloorChange(() => _floorSources.Add(floor));
+                return;
+            }
             if (result.HasFloorStatistics)
             {
                 if (replacing != null) { _status.Text = "此表含多个楼层，请用「拾取楼层表」添加。"; return; }
                 var floors = result.FloorColumns.Select(column => ReadFloorSource(result, column)).ToList();
-                if (floors.Any(floor => _floorSources.Any(item => SameFloor(item.FloorName, floor.FloorName))))
+                if (floors.Any(floor => _floorSources.Any(item => FloorsOverlap(item, floor))) ||
+                    floors.Where((floor, index) => floors.Take(index).Any(other => FloorsOverlap(floor, other))).Any())
                 { _status.Text = "拾取的表包含同名楼层。请先在楼层来源中处理重名项。"; return; }
                 ApplyFloorChange(() => _floorSources.AddRange(floors));
                 return;
             }
             var added = ReadFloorSource(result);
-            added.FloorName = replacing?.FloorName ?? Enumerable.Range(1, _floorSources.Count + 1).Select(index => index + "层")
-                .First(label => !_floorSources.Any(floor => SameFloor(floor.FloorName, label)));
+            added.FloorName = replacing?.FloorName ?? NextManualFloorName();
             added.FloorCount = replacing?.FloorCount ?? 1;
             ShowFloorEditor(_floorSourcesButton, added, add: true, replacing: replacing);
         }

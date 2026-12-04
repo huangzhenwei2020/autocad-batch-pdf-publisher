@@ -34,7 +34,7 @@ namespace BatchPdfPublisher.Views
                     if (owner != null)
                     {
                         owner.Show();
-                        try { publisher.ReloadProjectWorkspace(); refresh?.Invoke(); }
+                        try { publisher?.ReloadProjectWorkspace(); refresh?.Invoke(); }
                         catch (Exception error) { MessageBox.Show(owner, error.Message, "项目管理"); }
                     }
                 };
@@ -47,6 +47,13 @@ namespace BatchPdfPublisher.Views
                 owner?.Show();
                 MessageBox.Show(error.Message, "项目管理", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+        }
+
+        internal static void ShowForFrame(Window owner, string scopeIdentity)
+        {
+            var window = new ProjectWorkspaceWindow(PickTextAsync);
+            window.SelectDrawingScope(scopeIdentity);
+            BppDialog.Show(window, owner);
         }
 
         private static async Task<string> PickTextAsync(Window window)

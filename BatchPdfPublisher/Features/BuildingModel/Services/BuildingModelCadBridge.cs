@@ -46,7 +46,7 @@ namespace BatchPdfPublisher.Services
                 var completed = 0;
                 foreach (var entry in batch.SelectedEntries)
                 {
-                    if (!PlaceBatchEntry(document, entry.FilePath, entry.Id, batch.FrameMode, batch.SelectedFrame, cursor)) break;
+                    if (!PlaceBatchEntry(document, entry.FilePath, entry.Id, batch.FrameMode, batch.SelectedFrame, cursor, batch.ProjectTitle)) break;
                     completed++;
                 }
                 document.Editor.WriteMessage("\n批量落图完成 " + completed + " / " + batch.SelectedEntries.Count + " 张。");
@@ -69,7 +69,7 @@ namespace BatchPdfPublisher.Services
         }
 
         private static bool PlaceBatchEntry(Document document, string path, string placedViewId,
-            BuildingFrameMode? frameMode, FrameDefinition selectedFrame, BatchPlacementCursor cursor)
+            BuildingFrameMode? frameMode, FrameDefinition selectedFrame, BatchPlacementCursor cursor, FrameProjectTitle projectTitle = null)
         {
             var editor = document.Editor;
 
@@ -167,7 +167,7 @@ namespace BatchPdfPublisher.Services
                     (!frameMode.HasValue || frameMode == BuildingFrameMode.Project);
                 var frame = insertProject
                     ? InsertProjectFrame(document, transaction, space, view, anchor, out frameId, out paperLabelId,
-                        selectedFrame, frameMode == BuildingFrameMode.Project) : null;
+                        selectedFrame, frameMode == BuildingFrameMode.Project, projectTitle) : null;
                 if (!frameId.IsNull) generatedIds.Add(frameId);
                 if (frame != null || frameMode == BuildingFrameMode.None) skipLayers.Add(ViewLayers.SheetFrame);
                 if (view.Kind == ViewKind.Sheet && !skipLayers.Contains(ViewLayers.SheetFrame) &&
@@ -1297,7 +1297,7 @@ namespace BatchPdfPublisher.Services
                 var placed=FindPlacedSourceKeys(document.Database);
                 foreach(var entry in refreshed.Entries)entry.Placed=placed.Contains(ViewSourceKey(entry.FilePath,entry.Id));
                 return refreshed;
-            });
+            }, document);
             return AcApplication.ShowModalWindow(dialog) == true ? dialog : null;
         }
 
@@ -1376,7 +1376,7 @@ namespace BatchPdfPublisher.Services
         /// </summary>
         private static FrameDefinition InsertProjectFrame(Document document, Transaction transaction,
             BlockTableRecord space, ViewDocument view, Point3d anchor, out ObjectId insertedId,
-            out ObjectId paperLabelId, FrameDefinition selectedFrame, bool strict)
+            out ObjectId paperLabelId, FrameDefinition selectedFrame, bool strict, FrameProjectTitle projectTitle)
         {
             insertedId = ObjectId.Null;
             paperLabelId = ObjectId.Null;
@@ -1399,8 +1399,10 @@ namespace BatchPdfPublisher.Services
                         + " 的登记图框：本次用图纸自带的图框。）");
                     return null;
                 }
+                projectTitle?.VerifyCurrent();
                 var definitionId = FrameTemplateStore.EnsureAvailable(document, frame);
                 var definition = (BlockTableRecord)transaction.GetObject(definitionId, OpenMode.ForRead);
+                projectTitle?.VerifyAttributes(definition, transaction);
                 var bounds = DefinitionBounds(definition, transaction);
                 if (bounds == null)
                 {
@@ -1424,7 +1426,8 @@ namespace BatchPdfPublisher.Services
                 space.AppendEntity(reference);
                 transaction.AddNewlyCreatedDBObject(reference, true);
                 insertedId = reference.ObjectId;
-                FillFrameAttributes(definition, transaction, reference, frame, view);
+                FillFrameAttributes(definition, transaction, reference, frame, view, projectTitle);
+                projectTitle?.Write(reference, transaction);
                 document.Editor.WriteMessage("\n已套用图框：“" + frame.SelectionName + "”（按纸张缩放到 "
                     + paperWidth.ToString("0") + "×" + paperHeight.ToString("0") + "，图纸自带图框已跳过）。");
                 paperLabelId = FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
@@ -1472,7 +1475,7 @@ namespace BatchPdfPublisher.Services
         }
 
         private static void FillFrameAttributes(BlockTableRecord definition, Transaction transaction,
-            BlockReference reference, FrameDefinition frame, ViewDocument view)
+            BlockReference reference, FrameDefinition frame, ViewDocument view, FrameProjectTitle projectTitle)
         {
             foreach (ObjectId id in definition)
             {
@@ -1487,7 +1490,8 @@ namespace BatchPdfPublisher.Services
                 else if (TagMatches(tag, frame.SheetNumberAttributeTag, "图号")) value = SheetNumberOf(view);
                 else if (TagMatches(tag, frame.BuildingAttributeTag, "子项目名称") && !string.IsNullOrWhiteSpace(frame.DefaultBuilding))
                     value = frame.DefaultBuilding;
-                attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
+                if (projectTitle?.Apply(attribute, tag) != true)
+                    attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
                 reference.AttributeCollection.AppendAttribute(attribute);
                 transaction.AddNewlyCreatedDBObject(attribute, true);
             }

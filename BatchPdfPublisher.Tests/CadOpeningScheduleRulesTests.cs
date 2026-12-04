@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using BatchPdfPublisher.BuildingModel;
+using BatchPdfPublisher.Models;
 using BatchPdfPublisher.Views;
 
 internal static class CadOpeningScheduleRulesTests
@@ -27,13 +28,25 @@ internal static class CadOpeningScheduleRulesTests
         Check(CadOpeningDefaults.Code(new CadFloorOpeningItem { Kind="门",Width=1500,Height=2200 })=="M1522","Requested compact door code.");
         Check(CadOpeningDefaults.AlphabeticSuffix(26)=="AA","More than 26 variants need alphabetic continuation.");
         Check(CadOpeningDefaults.ReadDisplayCode(" ＦＭ－乙１ ") == "FM-乙1"
+            && CadOpeningDefaults.ReadDisplayCode("M0822丙") == "M0822丙"
             && CadOpeningDefaults.ReadDisplayCode("—") == null
             && CadOpeningDefaults.ReadDisplayCode("乙级防火门") == null,
             "Accept graded drawing labels without treating missing codes or descriptions as identifiers.");
         Check(BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FM乙1", "普通门") == "乙级防火门"
             && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FHM甲1", null) == "甲级防火门"
-            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FM0922", "普通门") == "防火门（等级待确认）",
-            "Recognize fire door numbers without inferring an absent fire rating.");
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("M0822丙", "乙级防火门") == "丙级防火门"
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FM0922", "乙级防火门") == "普通门"
+            && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode("FMZ0822", "乙级防火门") == "普通门",
+            "Only a Chinese fire grade in a door code may classify a fire door.");
+        foreach (var (code, expected) in new[] { ("MLC01B", "门联窗"), ("MLC02", "门联窗"), ("洞口", "洞口"), ("DK3722", "洞口"),
+            ("TLM12", "推拉门"), ("M1522", "普通门"), ("FM乙0822", "乙级防火门") })
+        {
+            Check(BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode(code, "乙级防火门") == expected,
+                "A repeated fire-door category overrode classification for " + code);
+            Check(BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.ResolveSavedType(
+                new DoorWindowScheduleItem { Code = code, ElevationType = "乙级防火门" }, "乙级防火门") == expected,
+                "A saved fire-door type overrode classification for " + code);
+        }
         Check(BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.InferTypeFromCode(" Ｃ２１２１ ", "乙级防火门") == "普通窗"
             && BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.ResolveSavedType(
                 new BatchPdfPublisher.Models.DoorWindowScheduleItem { Code = "C2121", ElevationType = "普通窗" }, "乙级防火门") == "普通窗"
@@ -46,6 +59,7 @@ internal static class CadOpeningScheduleRulesTests
             && size.SetCellSize(0, 550, 1200, out _) && size.Cells[0].Right == 550 && size.Cells[1].Left == 550,
             "Numeric dimension entry must apply the exact value or leave the layout intact.");
         VerifyCellDimensionPriority();
+        CheckSashWidthPriority();
 
         var folder=Path.GetFullPath(".artifacts/cad-floor-workflow-20261001/table-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
         var path=Path.Combine(folder,"model.json");
@@ -133,4 +147,62 @@ internal static class CadOpeningScheduleRulesTests
             && spanning.SetCellSize(0, 430, 500, out _) && spanning.Cells[1].Right == 430 && spanning.Cells[2].Left == 430,
             "A spanning panel may adjust from the first row only.");
     }
+    private static void CheckSashWidthPriority()
+    {
+        foreach (var example in new (string Code, string Type)[] { ("MLC01", "门联窗"), ("C01", "普通窗"), ("TLM01", "推拉门"), ("TC01", "凸窗") })
+        {
+            var layout = new List<DoorWindowLayoutCell>();
+            var x = 0d;
+            foreach (var width in new[] { 1215d, 1215, 750, 750, 750, 750, 1215, 1215 })
+            {
+                var mode = width != 750 ? "固定" : layout.Count % 2 == 0 ? "左平开" : "右推拉";
+                layout.Add(new DoorWindowLayoutCell { Left = x, Right = x + width, Top = 2200,
+                    Opening = mode, IsDoor = width == 750 && example.Type.Contains("门"), Material = "玻璃" });
+                x += width;
+            }
+            foreach (var width in new[] { 1215d, 1215, 1500, 1500, 1215, 1215 })
+            {
+                var left = layout.Where(cell => cell.Bottom > 0).Select(cell => cell.Right).DefaultIfEmpty().Max();
+                layout.Add(new DoorWindowLayoutCell { Left = left, Right = left + width, Bottom = 2200, Top = 2960,
+                    Opening = "上悬", Material = "玻璃" });
+            }
+            var source = new DoorWindowScheduleItem { Code = example.Code + "B", SourceOpeningCode = example.Code, ElevationType = example.Type,
+                Width = 7900, Height = 3000, CustomCellLayout = DoorWindowElevationGeometryBuilder.SerializeCellLayout(layout),
+                DivisionPreset = "自定义", OpeningMode = "自定义" };
+            var narrower = new DoorWindowScheduleItem { Code = example.Code + "A", ElevationType = example.Type, Width = 7500, Height = 2900,
+                SourceNote = "原编号 " + example.Code + " 存在不同洞口尺寸，已自动增加后缀", BayLeftDepth = 750, Quantity = 8 };
+            var wider = new DoorWindowScheduleItem { Code = example.Code + "C", CadRegistrationCode = example.Code, ElevationType = example.Type,
+                Width = 8500, Height = 3100, HasInstallationGap = false };
+            var impossible = new DoorWindowScheduleItem { Code = example.Code + "D", SourceOpeningCode = example.Code, ElevationType = example.Type,
+                Width = 2600, Height = 3000 };
+            var separate = new DoorWindowScheduleItem { Code = example.Code + "E", ElevationType = example.Type, Width = 9000, Height = 3000 };
+            var rows = new[] { narrower, wider, source, impossible, separate };
+            BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.ApplySashDivision(source, source);
+            BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.ApplySashWidthVariants(rows, source, item => false);
+            Check(narrower.Quantity == 8 && narrower.BayLeftDepth == 750 && separate.CustomCellLayout == null, "同编号适配不得修改尺寸来源、数量或不同编号的类型。");
+            Check(impossible.DivisionFitNote != null && impossible.CustomCellLayout != null, "净宽不足时需给出明确提示和可检查的分格。");
+            foreach (var item in new[] { narrower, source, wider })
+            {
+                var fitted = DoorWindowElevationGeometryBuilder.ParseCellLayout(item.CustomCellLayout);
+                var clearWidth = item.Width - (item.HasInstallationGap ? 40 : 0);
+                var clearHeight = item.Height - (item.HasInstallationGap ? 40 : 0);
+                DoorWindowElevationGeometryBuilder.ValidateCellLayout(fitted, clearWidth, clearHeight);
+                var lower = fitted.Where(cell => cell.Bottom == 0).OrderBy(cell => cell.Left).ToArray();
+                var fixedWidth = (clearWidth - 3000) / 4;
+                Check(lower.Length == 8 && lower.All(cell => Math.Abs(cell.Right - cell.Left - (cell.Opening == "固定" ? fixedWidth : 750)) < .002),
+                    example.Type + " 的固定格应吸收宽差并保留 750 开启扇。");
+                Check(lower.Where(cell => cell.Opening != "固定").All(sash => fitted.Any(light =>
+                    Math.Abs(light.Bottom - sash.Top) < .002 && light.Left == sash.Left && light.Right == sash.Right && light.Opening == "上悬")),
+                    example.Type + " 的亮子应与下方逐扇对齐并保留开启方式。");
+                Check(item.DivisionFitNote == null && fitted.Max(cell => cell.Right) == clearWidth && fitted.Max(cell => cell.Top) == clearHeight,
+                    example.Type + " 应按实际净框宽高出图。");
+            }
+            var saved = source.CustomCellLayout;
+            BatchPdfPublisher.Services.DoorWindowElevationSuggestionService.ApplySashWidthVariants(rows.Reverse(), null, item => false);
+            Check(source.IsSashDivisionReference && source.CustomCellLayout == saved && impossible.DivisionFitNote != null,
+                "同编号主分格需保留，避免重开后因行序变化选用已经缩窄的扇。");
+        }
+        Console.WriteLine("PASS MLC C TLM TC same-code fixed-panel resize and aligned transoms");
+    }
+
 }

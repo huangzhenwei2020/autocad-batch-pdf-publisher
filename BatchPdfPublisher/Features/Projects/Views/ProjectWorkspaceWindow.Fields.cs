@@ -10,6 +10,14 @@ namespace BatchPdfPublisher.Views
 {
     public partial class ProjectWorkspaceWindow
     {
+        internal void SelectDrawingScope(string identity)
+        {
+            var scope = Scopes.Items.Cast<ProjectDrawingScope>()
+                .FirstOrDefault(item => item.Identity == identity || item.FloorId != null &&
+                    (identity ?? "").StartsWith(item.Identity + "/to/", StringComparison.Ordinal));
+            if (scope != null) Scopes.SelectedItem = scope;
+        }
+
         private void Scope_Changed(object sender, SelectionChangedEventArgs args)
         {
             if (_workspace != null) RenderFields();

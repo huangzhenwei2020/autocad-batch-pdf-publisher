@@ -42,6 +42,9 @@ namespace WL.Stair.Cad2022
         private bool _isClosing;
         private bool _initializationStarted;
         private bool _cadInteractionActive;
+        private readonly Type _frameBridge;
+        private readonly FrameworkElement _projectInfo;
+        private string _projectInfoFrameId, _projectInfoPreferredScope;
         private string _lastSuccessfulPreviewSvg = string.Empty;
         private string _lastOpeningPreviewTrace = string.Empty;
 
@@ -62,7 +65,18 @@ namespace WL.Stair.Cad2022
             MinWidth = 1120;
             MinHeight = 720;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            Content = _webView;
+            _frameBridge = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(assembly => assembly.GetType("BatchPdfPublisher.Views.StairLayoutFrameBridge", false))
+                .FirstOrDefault(type => type != null);
+            _projectInfo = _frameBridge?.GetMethod("CreateProjectInfoPanel")?.Invoke(null, null) as FrameworkElement;
+            var content = new DockPanel();
+            if (_projectInfo != null)
+            {
+                DockPanel.SetDock(_projectInfo, Dock.Bottom);
+                content.Children.Add(_projectInfo);
+            }
+            content.Children.Add(_webView);
+            Content = content;
             Loaded += OnLoaded;
             Closing += OnClosing;
             Closed += OnClosed;
@@ -75,6 +89,7 @@ namespace WL.Stair.Cad2022
         public bool GenerateCombinedLayout { get; private set; }
 
         public bool IsConfirmed { get; private set; }
+        internal object FrameProjectInfo { get; private set; }
 
         public event EventHandler Completed;
 
@@ -432,6 +447,7 @@ namespace WL.Stair.Cad2022
             if (string.Equals(message.Action, "layout-preview", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(message.Action, "layout-move", StringComparison.OrdinalIgnoreCase))
             {
+                RefreshFrameProjectInfo();
                 var layoutPreview = BuildCombinedLayoutPreview(outcome.Result);
                 SendPreviewSvg(
                     layoutPreview.Svg,
@@ -443,6 +459,19 @@ namespace WL.Stair.Cad2022
 
             if (message.Action == "confirm" || message.Action == "confirm-layout")
             {
+                if (message.Action == "confirm-layout" && _projectInfo != null && SelectedLayoutFrame != null)
+                {
+                    try
+                    {
+                        RefreshFrameProjectInfo();
+                        FrameProjectInfo = _frameBridge.GetMethod("CaptureProjectInfo").Invoke(null, new object[] { _projectInfo });
+                    }
+                    catch (Exception error)
+                    {
+                        MessageBox.Show(this, (error.InnerException ?? error).Message, "图框项目信息");
+                        return;
+                    }
+                }
                 Project = _state.Project;
                 ConfirmedCalculation = outcome.Result;
                 GenerateCombinedLayout = message.Action == "confirm-layout";
@@ -533,6 +562,29 @@ namespace WL.Stair.Cad2022
                 : null;
             SendPreview(view, summary, true, previewFloorLabel, isPlanPreview,
                 issues);
+        }
+
+        private void RefreshFrameProjectInfo()
+        {
+            if (_projectInfo == null) return;
+            var id = SelectedLayoutFrame?.RegistrationId;
+            var binding = _state.Project.ModelBinding;
+            string preferred = null;
+            if (binding != null && !string.IsNullOrWhiteSpace(binding.SubprojectId))
+            {
+                var first = binding.Floors?.FirstOrDefault()?.ModelFloorId;
+                var last = binding.Floors?.LastOrDefault()?.ModelFloorId;
+                preferred = string.IsNullOrWhiteSpace(first) ? "b/" + binding.SubprojectId
+                    : "f/" + binding.SubprojectId + "/" + binding.ModelId + "/" + first
+                        + (string.IsNullOrWhiteSpace(last) || first == last ? "" : "/to/" + last);
+            }
+            if (_projectInfoFrameId != id || _projectInfoPreferredScope != preferred)
+            {
+                _frameBridge.GetMethod("RefreshProjectInfo").Invoke(null, new object[] { _projectInfo, id, preferred });
+                _projectInfoFrameId = id;
+                _projectInfoPreferredScope = preferred;
+            }
+            _projectInfo.Visibility = id == null ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private List<StairBuildingFloorSource> ReadModelFloorSources(string subprojectId)

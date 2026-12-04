@@ -78,7 +78,7 @@ namespace BatchPdfPublisher.Services
                     images.Add(FeatureIds[index], Rasterize(image, 32));
                     SmallImages.Add(FeatureIds[index], Rasterize(image, 16));
                 }
-                foreach (var id in new[] { "building_export", "building_place_view", "building_opening_types", "building_open_studio", "line_correction", "dimension_edit", "external_cad_library", "project_management" })
+                foreach (var id in new[] { "building_export", "building_place_view", "building_opening_types", "building_open_studio", "line_correction", "dimension_edit", "external_cad_library", "project_management", "door_window_pick" })
                 {
                     var icon = CreateBuildingIcon(id);
                     ScaledImages.Add(id, icon);
@@ -132,6 +132,10 @@ namespace BatchPdfPublisher.Services
                 if (id == "project_management")
                 {
                     DrawPath(drawing, white, "M 6,24 L 6,9 12,9 15,12 26,12 26,24 Z M 10,16 L 22,16 M 10,20 L 18,20");
+                }
+                else if (id == "door_window_pick")
+                {
+                    DrawPath(drawing, white, "M 6,12 L 6,7 11,7 M 21,7 L 26,7 26,12 M 26,20 L 26,25 21,25 M 11,25 L 6,25 6,20 M 16,11 L 16,21 M 11,16 L 21,16");
                 }
                 else if (id == "external_cad_library")
                 {

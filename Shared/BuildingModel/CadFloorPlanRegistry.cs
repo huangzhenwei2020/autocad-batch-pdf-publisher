@@ -43,8 +43,14 @@ namespace BatchPdfPublisher.BuildingModel
         public static string ReadDisplayCode(string text)
         {
             var value = NormalizeCode(text);
-            return Regex.IsMatch(value, @"^(?:[A-Z][A-Z0-9_.-]*\d[A-Z0-9_.-]*|(?:FHM|FM|FHC|FC)[_.-]?[甲乙丙](?:级)?[A-Z0-9_.-]*)$")
+            return FireDoorGrade(value) != null || Regex.IsMatch(value, @"^(?:[A-Z][A-Z0-9_.-]*\d[A-Z0-9_.-]*|(?:FHC|FC)[_.-]?[甲乙丙](?:级)?[A-Z0-9_.-]*)$")
                 ? value : null;
+        }
+
+        public static string FireDoorGrade(string normalizedCode)
+        {
+            var match = Regex.Match(normalizedCode, @"^(?:FHM|FM|M(?!LC))[_.-]?(?:[A-Z0-9_.-]*\d[A-Z0-9_.-]*)?([甲乙丙])(?:级)?[A-Z0-9_.-]*$");
+            return match.Success ? match.Groups[1].Value : null;
         }
 
         public static bool HasCode(string code)

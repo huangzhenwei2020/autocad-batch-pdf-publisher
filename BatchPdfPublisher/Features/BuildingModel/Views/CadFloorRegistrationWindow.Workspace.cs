@@ -51,6 +51,11 @@ namespace BatchPdfPublisher.Views
         private static Brush WorkspaceBrush(string value)=>new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
         public string TargetModelPath => _path;
         public bool WorkspaceBusy => _workspaceBusy;
+        internal void FocusRegistrationPage()
+        {
+            if (_workspace != null && !_workspaceBusy && !_creatingModel) ShowWorkspacePage(1);
+        }
+
         public void SetCadContextState(string message)
         {
             _cadContextStatus.Text=message??"";

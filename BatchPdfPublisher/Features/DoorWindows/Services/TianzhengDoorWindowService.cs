@@ -396,6 +396,8 @@ namespace BatchPdfPublisher.Services
                 x=>x.Width,x=>x.Height);
             foreach (var item in items)
             {
+                if (string.IsNullOrEmpty(item.SourceOpeningCode) && BuildingModel.CadOpeningDefaults.HasCode(item.Code))
+                    item.SourceOpeningCode = item.Code.Trim();
                 if (!string.Equals(item.Code,codes[item],StringComparison.OrdinalIgnoreCase))
                 {
                     var note = BuildingModel.CadOpeningDefaults.HasCode(item.Code)
@@ -468,7 +470,7 @@ namespace BatchPdfPublisher.Services
             if (value.Contains("百叶窗")) return "百叶窗";
             if (value.Contains("百叶门")) return "百叶门";
             if (value.Contains("防火窗")) return "防火窗（等级待确认）";
-            if (value.Contains("防火门")) return "防火门（等级待确认）";
+            if (value.Contains("洞口")) return "洞口";
             if (value.Contains("推拉门")) return "推拉门";
             if (value.Contains("窗")) return "普通窗";
             if (value.Contains("门")) return "普通门";

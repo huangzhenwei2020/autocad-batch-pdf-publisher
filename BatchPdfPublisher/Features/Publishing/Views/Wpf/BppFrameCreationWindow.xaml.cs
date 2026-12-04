@@ -25,10 +25,16 @@ namespace BatchPdfPublisher.Views
 
     public partial class BppFrameCreationWindow : BppCadWindow
     {
+        private const double Spacing = 6;
+        public static GridLength PanelGap => new GridLength(Spacing);
+        public static Thickness PanelInset => new Thickness(Spacing);
+        public static Thickness ControlGap => new Thickness(Spacing, 0, 0, 0);
+        private bool IsRegisteredMode => ReferenceEquals(FrameTabs.SelectedItem, RegisteredFrameTab);
         private readonly Action _refresh;
         private bool _loading = true;
         private AcColor _color = AcColor.FromColorIndex(Autodesk.AutoCAD.Colors.ColorMethod.ByAci, 7);
         private readonly Dictionary<string, string> _settings;
+        private readonly FrameProjectTitlePanel _projectInfo;
         private static string SettingsPath => UserDataPaths.SettingsFile("frame-creation.settings", "BatchPdfPublisher.frame-creation.settings");
 
         public BppFrameCreationWindow(Document document, Action refresh, bool showRegistered = false)
@@ -36,6 +42,11 @@ namespace BatchPdfPublisher.Views
             _refresh = refresh;
             BindDocument(document);
             InitializeComponent();
+            Width = Math.Min(Width, Math.Max(MinWidth, SystemParameters.WorkArea.Width - 24));
+            Height = Math.Min(Height, Math.Max(MinHeight, SystemParameters.WorkArea.Height - 24));
+            _projectInfo = new FrameProjectTitlePanel(document, showMappings: true, cardSpacing: Spacing);
+            _projectInfo.ProjectManagerClosed = () => { ReloadFrames(); QueueRegisteredPreview(); };
+            ProjectInfoHost.Content = _projectInfo;
             InitializeFramePreview();
             _settings = BppSettings.Read(SettingsPath);
             Paper.ItemsSource = new[]
@@ -91,7 +102,7 @@ namespace BatchPdfPublisher.Views
             else if (short.TryParse(Value("ColorIndex", "7"), out var index))
                 _color = AcColor.FromColorIndex(Autodesk.AutoCAD.Colors.ColorMethod.ByAci, index);
             ReloadFrames();
-            FrameTabs.SelectedIndex = showRegistered ? 1 : 0;
+            FrameTabs.SelectedIndex = showRegistered ? 0 : 1;
             ColorName.Text = _color.ToString();
             _loading = false;
             RefreshPreview();
@@ -139,7 +150,7 @@ namespace BatchPdfPublisher.Views
         private void Size_LostFocus(object sender, KeyboardFocusChangedEventArgs e) => RefreshPreview();
         private void RefreshPreview()
         {
-            if (FrameTabs.SelectedIndex != 0)
+            if (IsRegisteredMode)
                 return;
             ShowNewFrameGeometry();
             try
@@ -158,11 +169,15 @@ namespace BatchPdfPublisher.Views
         }
 
         private List<FrameDefinition> _insertionFrames = new List<FrameDefinition>();
+        private string _frameListProjectId;
 
         private void ReloadFrames()
         {
             var selected = Frames.SelectedItem as FrameDefinition;
-            _insertionFrames = new PublishPlanStore().LoadInsertionFrames();
+            var store = new PublishPlanStore();
+            var project = store.GetActiveProject();
+            _frameListProjectId = ProjectSyncProjectionStore.ProjectId(project);
+            _insertionFrames = store.ResolveInsertionFrames(project);
             var source = (FrameSource.SelectedItem as ComboBoxItem)?.Tag as string;
             var choices = new List<ComboBoxItem>
             {
@@ -194,6 +209,9 @@ namespace BatchPdfPublisher.Views
             var frames = _insertionFrames.Where(frame => (company == null || (frame.CompanyName ?? string.Empty) == company)
                 && (query.Length == 0 || (frame.SelectionName + " " + frame.Note).IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0)).ToList();
             Frames.ItemsSource = frames;
+            FrameCount.Text = frames.Count + " 个图框";
+            EmptyFrames.Text = _insertionFrames.Count == 0 ? "可从 CAD 拾取图框并登记。" : "没有符合筛选条件的图框。";
+            EmptyFrames.Visibility = frames.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             var id = selected?.RegistrationId ?? Value("InsertFrameId", string.Empty);
             var block = selected?.BlockName ?? Value("InsertFrameBlock", string.Empty);
             Frames.SelectedItem = frames.FirstOrDefault(frame => !string.IsNullOrWhiteSpace(id) && frame.RegistrationId == id)
@@ -204,8 +222,17 @@ namespace BatchPdfPublisher.Views
         {
             var frame = Frames.SelectedItem as FrameDefinition;
             EditRegistrationButton.IsEnabled = frame != null;
-            if (FrameTabs.SelectedIndex == 1)
+            RangeButton.IsEnabled = frame != null;
+            InsertFrameButton.IsEnabled = frame != null;
+            if (IsRegisteredMode)
                 QueueRegisteredPreview();
+        }
+
+        private void FrameTools_Click(object sender, RoutedEventArgs e)
+        {
+            var button = (Button)sender;
+            button.ContextMenu.PlacementTarget = button;
+            button.ContextMenu.IsOpen = true;
         }
 
         private void PickRegistration_Click(object sender, RoutedEventArgs e) =>
@@ -375,45 +402,67 @@ namespace BatchPdfPublisher.Views
                 return;
             try
             {
+                var titleProjectId = ProjectSyncProjectionStore.ProjectId(new PublishPlanStore().GetActiveProject());
+                if (titleProjectId != _frameListProjectId)
+                {
+                    ReloadFrames();
+                    throw new InvalidOperationException("当前工程已切换，请重新选择登记图框。");
+                }
                 var text = InsertScale.Text.Trim().Replace('：', ':').Split(':').Last();
                 if (!int.TryParse(text, out var scale) || scale <= 0)
                     throw new InvalidOperationException("请输入有效插入比例。");
-                bool prepared;
-                string templateError;
-                using (SourceDocument.LockDocument())
-                    prepared = FrameTemplateStore.TryPrepare(SourceDocument, frame, out templateError);
-                if (!prepared && frame.IsCompanyFrame && FrameTemplatePaths.ExistingSnapshot(frame) == null)
+                IReadOnlyList<FrameTitleAttribute> ReadAttributes()
                 {
-                    var dialog = new BppMissingCompanyFrameWindow(frame, templateError);
-                    if (BppDialog.Show(dialog, this) != true)
-                    {
-                        if (dialog.Deleted)
-                        {
-                            ReloadFrames();
-                            _refresh?.Invoke();
-                        }
-                        return;
-                    }
+                    using (SourceDocument.LockDocument())
+                        return FrameTemplateStore.ReadTitleAttributes(SourceDocument, frame);
                 }
-                else if (!prepared)
+                IReadOnlyList<FrameTitleAttribute> attributes;
+                try { attributes = ReadAttributes(); }
+                catch (Exception error) when (FrameTemplatePaths.ExistingSnapshot(frame) == null)
                 {
-                    if (MessageBox.Show(this, templateError + "\n\n选择含原图框的 DWG 补齐模板？", "补齐图框模板", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
-                        return;
-                    var chooser = new Microsoft.Win32.OpenFileDialog
+                    if (frame.IsCompanyFrame)
                     {
-                        Title = "选择包含“" + frame.BlockName + "”的图纸",
-                        Filter = "CAD 图纸|*.dwg"
-                    };
-                    if (chooser.ShowDialog(this) != true)
-                        return;
-                    if (!FrameTemplateStore.TryRecover(frame, new[] { chooser.FileName }, out templateError))
-                        throw new InvalidOperationException(templateError);
+                        var dialog = new BppMissingCompanyFrameWindow(frame, error.Message);
+                        if (BppDialog.Show(dialog, this) != true)
+                        {
+                            if (dialog.Deleted)
+                            {
+                                ReloadFrames();
+                                _refresh?.Invoke();
+                            }
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        if (MessageBox.Show(this, error.Message + "\n\n选择含原图框的 DWG 补齐模板？", "补齐图框模板", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                            return;
+                        var chooser = new Microsoft.Win32.OpenFileDialog
+                        {
+                            Title = "选择包含“" + frame.BlockName + "”的图纸",
+                            Filter = "CAD 图纸|*.dwg"
+                        };
+                        if (chooser.ShowDialog(this) != true)
+                            return;
+                        if (!FrameTemplateStore.TryRecover(frame, new[] { chooser.FileName }, out var templateError))
+                            throw new InvalidOperationException(templateError);
+                    }
+                    attributes = ReadAttributes();
                 }
 
+                if (ProjectSyncProjectionStore.ProjectId(new PublishPlanStore().GetActiveProject()) != _frameListProjectId)
+                {
+                    ReloadFrames();
+                    throw new InvalidOperationException("当前工程已切换，请重新选择登记图框。");
+                }
+                _projectInfo.SetFrame(frame, Value("InsertScope." + _frameListProjectId, ""),
+                    reload: true, recoveredAttributes: attributes);
+                var title = _projectInfo.Capture();
                 Execute(() =>
                 {
-                    if (!FrameCreationService.InsertRegisteredFrame(SourceDocument, frame, scale))
-                        return;
+                    if (!FrameCreationService.InsertRegisteredFrame(SourceDocument, frame, scale, title)) return;
+                    try { _projectInfo.RememberScope(); }
+                    catch (Exception error) { SourceDocument.Editor.WriteMessage("\n图框已插入，插框设置未保存：" + error.Message); }
                 });
             }
             catch (Exception error)

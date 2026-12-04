@@ -212,13 +212,18 @@ namespace BatchPdfPublisher.Services
         }
 
         public static int Insert(Document document, IList<DetailLayoutItem> items, FrameDefinition frame, int scale, DetailLayoutOptions options, DetailLayoutFrameAnchor anchor = null)
+            => Insert(document, items, frame, scale, options, anchor, null);
+
+        internal static int Insert(Document document, IList<DetailLayoutItem> items, FrameDefinition frame, int scale,
+            DetailLayoutOptions options, DetailLayoutFrameAnchor anchor, FrameProjectTitle projectTitle)
         {
             if (document == null) throw new ArgumentNullException("document");
             var plan = ComputeLayout(items, frame, scale, options);
             var definitionId = FrameTemplateStore.EnsureAvailable(document, frame);
             var point = document.Editor.GetPoint("\n指定正式大样排版第一张图框的左下角插入点: ");
             if (point.Status != PromptStatus.OK) return 0;
-            return InsertPlan(document, plan, frame, scale, options, point.Value, definitionId);
+            projectTitle?.VerifyCurrent();
+            return InsertPlan(document, plan, frame, scale, options, point.Value, definitionId, projectTitle);
         }
 
         public static int InsertWithoutFrame(Document document,
@@ -311,7 +316,7 @@ namespace BatchPdfPublisher.Services
 
         private static int InsertPlan(Document document, DetailLayoutPlan plan,
             FrameDefinition frame, int scale, DetailLayoutOptions options,
-            Point3d insertionOrigin, ObjectId definitionId)
+            Point3d insertionOrigin, ObjectId definitionId, FrameProjectTitle projectTitle = null)
         {
             options = options ?? new DetailLayoutOptions();
 
@@ -328,6 +333,7 @@ namespace BatchPdfPublisher.Services
                 {
                     frameLayer = DraftingStandardService.EnsureFrameLayer(database, transaction);
                     definition = (BlockTableRecord)transaction.GetObject(definitionId, OpenMode.ForRead);
+                    projectTitle?.VerifyAttributes(definition, transaction);
                 }
                 var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
                 var pageGap = includeFrame ? Math.Max(0d, options.PageGap) * scale : 0d;
@@ -339,7 +345,7 @@ namespace BatchPdfPublisher.Services
                     var pageOrigin = new Point3d(insertionOrigin.X + page * (plan.PageWidth + pageGap), insertionOrigin.Y, insertionOrigin.Z);
                     if (includeFrame)
                         AddFrame(space, transaction, definition, definitionId, frame,
-                            pageOrigin, scale, frameLayer, page + 1);
+                            pageOrigin, scale, frameLayer, page + 1, projectTitle: projectTitle);
                     AddGrid(space, transaction, pageOrigin, plan, separatorLayer);
                 }
                 var detailNumber = 0;
@@ -453,7 +459,7 @@ namespace BatchPdfPublisher.Services
             int scale,
             Point3d insertionOrigin,
             int pageCount,
-            double pageGap)
+            double pageGap, FrameProjectTitle projectTitle = null)
         {
             if (document == null) throw new ArgumentNullException("document");
             if (frame == null || string.IsNullOrWhiteSpace(frame.BlockName))
@@ -462,6 +468,7 @@ namespace BatchPdfPublisher.Services
                 throw new InvalidOperationException("当前图框尚未登记排版范围。");
             scale = Math.Max(1, scale);
             pageCount = Math.Max(1, pageCount);
+            projectTitle?.VerifyCurrent();
             var definitionId = FrameTemplateStore.EnsureAvailable(document, frame);
             var paper = PaperSizeCatalog.GetSize(frame.PaperSize, frame.Extension,
                 string.IsNullOrWhiteSpace(frame.PaperOrientation) ? "横向" : frame.PaperOrientation);
@@ -472,6 +479,7 @@ namespace BatchPdfPublisher.Services
                 var database = document.Database;
                 var frameLayer = DraftingStandardService.EnsureFrameLayer(database, transaction);
                 var definition = (BlockTableRecord)transaction.GetObject(definitionId, OpenMode.ForRead);
+                projectTitle?.VerifyAttributes(definition, transaction);
                 var space = (BlockTableRecord)transaction.GetObject(database.CurrentSpaceId, OpenMode.ForWrite);
                 for (var page = 0; page < pageCount; page++)
                 {
@@ -479,13 +487,13 @@ namespace BatchPdfPublisher.Services
                         insertionOrigin.X + page * (pageWidth + Math.Max(0d, pageGap) * scale),
                         insertionOrigin.Y,
                         insertionOrigin.Z);
-                    AddFrame(space, transaction, definition, definitionId, frame, origin, scale, frameLayer, page + 1);
+                    AddFrame(space, transaction, definition, definitionId, frame, origin, scale, frameLayer, page + 1, projectTitle: projectTitle);
                 }
                 transaction.Commit();
             }
         }
 
-        internal static ObjectId AddFrame(BlockTableRecord space, Transaction transaction, BlockTableRecord definition, ObjectId definitionId, FrameDefinition frame, Point3d origin, int scale, ObjectId layer, int page, double units = 1d, string sheetName = null, bool includePaperLabel = true)
+        internal static ObjectId AddFrame(BlockTableRecord space, Transaction transaction, BlockTableRecord definition, ObjectId definitionId, FrameDefinition frame, Point3d origin, int scale, ObjectId layer, int page, double units = 1d, string sheetName = null, bool includePaperLabel = true, FrameProjectTitle projectTitle = null)
         {
             var placement = FrameBlockPlacementService.Measure(definition, transaction, frame, scale);
             placement.Factor *= units;
@@ -508,10 +516,12 @@ namespace BatchPdfPublisher.Services
                 if (TagMatches(tag, frame.PrintScaleAttributeTag, "比例")) value = "1:" + scale;
                 else if (TagMatches(tag, frame.SheetNameAttributeTag, "图纸名称", "图名")) value = (sheetName ?? "大样图") + "（" + page + "）";
                 else if (TagMatches(tag, frame.BuildingAttributeTag, "子项目名称") && !string.IsNullOrWhiteSpace(frame.DefaultBuilding)) value = frame.DefaultBuilding;
-                attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
+                if (projectTitle?.Apply(attribute, tag) != true)
+                    attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
                 reference.AttributeCollection.AppendAttribute(attribute);
                 transaction.AddNewlyCreatedDBObject(attribute, true);
             }
+            projectTitle?.Write(reference, transaction);
             if (includePaperLabel)
                 FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
                     origin, placement.DefinitionWidth * placement.Factor, placement.DefinitionHeight * placement.Factor);

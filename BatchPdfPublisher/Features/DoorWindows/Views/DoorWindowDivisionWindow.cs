@@ -25,6 +25,17 @@ namespace BatchPdfPublisher.Views
         private readonly DoorWindowScheduleItem _source;
         private DoorWindowScheduleItem _draft;
         private readonly Window _window;
+        private readonly bool _offerGeneration;
+        private readonly bool _generateOnly;
+        private readonly Dictionary<string, string> _preferences;
+        private Size _preferredSize, _initialSize;
+        private bool _maximized;
+        private double _previewShare;
+        private readonly ColumnDefinition _drawingColumn = new ColumnDefinition { MinWidth = 220 };
+        private readonly ColumnDefinition _solidColumn = new ColumnDefinition { Width = new GridLength(0) };
+        private readonly CheckBox _previewToggle = new CheckBox { Content = "三维预览", Style = CheckStyle, VerticalAlignment = VerticalAlignment.Center };
+        private TabControl _propertiesTabs;
+        private bool _generate;
         private readonly DoorWindowDivisionCanvas _canvas = new DoorWindowDivisionCanvas();
         private readonly DoorWindowSolidPreview _solid = new DoorWindowSolidPreview();
         private readonly OpeningLayoutEditing[] _states = new OpeningLayoutEditing[3];
@@ -48,23 +59,40 @@ namespace BatchPdfPublisher.Views
         private OpeningLayoutEditing State => _canvas.State;
 
         internal static bool Edit(DoorWindowScheduleItem item, Window owner = null)
+            => ShowEditor(item, owner, false, out _);
+
+        internal static bool EditForPlacement(DoorWindowScheduleItem item, Window owner, out bool generate)
+            => ShowEditor(item, owner, true, out generate);
+
+        internal static bool EditForDirectPlacement(DoorWindowScheduleItem item)
+            => ShowEditor(item, null, true, out _, generateOnly: true);
+
+        private static bool ShowEditor(DoorWindowScheduleItem item, Window owner, bool offerGeneration, out bool generate, bool generateOnly = false)
         {
             var handle = owner?.IsVisible == true ? new WindowInteropHelper(owner).Handle :
                 Autodesk.AutoCAD.ApplicationServices.Application.MainWindow.Handle;
-            var editor = new DoorWindowDivisionWindow(item, WorkArea(handle));
-            return BppDialog.Show(editor._window, owner, constrainToPrimaryWorkArea: false) == true;
+            var editor = new DoorWindowDivisionWindow(item, WorkArea(handle), offerGeneration, generateOnly);
+            var applied = BppDialog.Show(editor._window, owner, constrainToPrimaryWorkArea: false, persistCadWindowBounds: false) == true;
+            generate = applied && editor._generate;
+            return applied;
         }
 
         internal DoorWindowDivisionWindow(DoorWindowScheduleItem item) : this(item, SystemParameters.WorkArea.Size) { }
 
-        private DoorWindowDivisionWindow(DoorWindowScheduleItem item, Size workArea)
+        private DoorWindowDivisionWindow(DoorWindowScheduleItem item, Size workArea, bool offerGeneration = false, bool generateOnly = false)
         {
             _source = item ?? throw new ArgumentNullException(nameof(item));
+            _offerGeneration = offerGeneration;
+            _generateOnly = generateOnly;
             _draft = item.CopyDivisionDraft();
             _window = BppDialog.Create("门窗分格 · " + item.Code, 1310, 790);
             _window.UseLayoutRounding = true;
             _window.SnapsToDevicePixels = true;
+            _preferences = ReadPreferences();
             RestoreWindowSize(workArea);
+            _count.Text = ReadInteger(_preferences, "SplitCount", 2, 2, 20).ToString(CultureInfo.InvariantCulture);
+            _previewToggle.IsChecked = !bool.TryParse(BppSettings.Value(_preferences, "Show3D", ""), out var show3d) || show3d;
+            _previewShare = ReadNumber(_preferences, "PreviewShare", 1d / 2.8d, .05, .95);
             _window.Content = Build();
             _canvas.Geometry = BuildFaceDrawing;
             _canvas.LayoutChanged += Complete;
@@ -75,15 +103,20 @@ namespace BatchPdfPublisher.Views
             };
             _canvas.DragPreviewChanged += QueueSolidPreview;
             _canvas.Error += ShowError;
-            _canvas.Snap = ReadStep();
+            _canvas.Snap = ReadNumber(_preferences, "MoveStep", -1, 0, 1000);
+            if (_canvas.Snap < 0) _canvas.Snap = ReadStep();
             _snap.Text = Number(_canvas.Snap);
             RebuildStates();
             _accepted = Capture();
             Refresh();
             _window.PreviewKeyDown += OnKeyDown;
             _previewTimer.Tick += (s, e) => { _previewTimer.Stop(); ShowSolidPreview(); };
-            _window.ContentRendered += (s, e) => { _canvas.Focus(); ShowSolidPreview(); _solid.Fit(); };
-            _window.Closing += (s, e) => SaveWindowSize();
+            _window.ContentRendered += (s, e) => { _canvas.Focus(); QueueSolidPreview(); };
+            _window.StateChanged += (s, e) =>
+            {
+                if (_window.WindowState != WindowState.Minimized) _maximized = _window.WindowState == WindowState.Maximized;
+            };
+            _window.Closing += (s, e) => SavePreferences();
             _window.Closed += (s, e) => _previewTimer.Stop();
         }
 
@@ -91,9 +124,8 @@ namespace BatchPdfPublisher.Views
         {
             var root = new DockPanel();
             var header = new DockPanel { Margin = new Thickness(14, 9, 14, 9) };
-            var previewToggle = new CheckBox { Content = "三维预览", IsChecked = true, Style = CheckStyle, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(previewToggle, Dock.Right);
-            header.Children.Add(previewToggle);
+            DockPanel.SetDock(_previewToggle, Dock.Right);
+            header.Children.Add(_previewToggle);
             var title = Text("门窗分格", 23);
             title.FontWeight = FontWeights.SemiBold;
             title.Margin = new Thickness(0, 0, 18, 0);
@@ -107,10 +139,19 @@ namespace BatchPdfPublisher.Views
             var actions = new StackPanel { Orientation = Orientation.Horizontal };
             var cancel = Button("取消", _window.Close);
             cancel.Margin = new Thickness(0, 0, 8, 0);
-            var apply = Button("应用分格", Apply, "Save", true);
-            apply.Margin = new Thickness(0);
             actions.Children.Add(cancel);
-            actions.Children.Add(apply);
+            if (!_generateOnly)
+            {
+                var apply = Button(_offerGeneration ? "只保存分格" : "应用分格", Apply, "Save", !_offerGeneration);
+                apply.Margin = new Thickness(0);
+                actions.Children.Add(apply);
+            }
+            if (_offerGeneration)
+            {
+                var draw = Button("应用并生成", () => ApplyDraft(true), "Publish", true);
+                draw.Margin = _generateOnly ? new Thickness(0) : new Thickness(6, 0, 0, 0);
+                actions.Children.Add(draw);
+            }
             DockPanel.SetDock(actions, Dock.Right);
             footer.Children.Add(actions);
             _status.Margin = new Thickness(0, 0, 12, 0);
@@ -151,7 +192,7 @@ namespace BatchPdfPublisher.Views
             AddTool("居中", Key.Z, () => Execute((out string error) => State.Center(_canvas.Selected, out error)), "Select");
             Field(tools, "移动步长 mm", _snap);
             _snap.ToolTip = "拖动中梃按此毫米步长吸附，0 为自由移动。";
-            WireNumber(_snap, 0, 1000, value => { _canvas.Snap = value; SaveStep(value); }, () => _canvas.Snap);
+            WireNumber(_snap, 0, 1000, value => _canvas.Snap = value, () => _canvas.Snap);
             AddGroup("历史");
             AddButton("撤销", () => History(false), "Up", "Ctrl+Z");
             AddButton("重做", () => History(true), "Down", "Ctrl+Y");
@@ -189,11 +230,10 @@ namespace BatchPdfPublisher.Views
             }
 
             var views = new Grid { Margin = new Thickness(8, 0, 8, 0) };
-            views.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.8, GridUnitType.Star), MinWidth = 220 });
+            views.ColumnDefinitions.Add(_drawingColumn);
             var dividerColumn = new ColumnDefinition { Width = new GridLength(8) };
-            var solidColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 132 };
             views.ColumnDefinitions.Add(dividerColumn);
-            views.ColumnDefinitions.Add(solidColumn);
+            views.ColumnDefinitions.Add(_solidColumn);
             _face.MinWidth = 88;
             _face.Height = 30;
             _face.Margin = new Thickness(0);
@@ -222,20 +262,22 @@ namespace BatchPdfPublisher.Views
             var solid = DivisionPanel("三维预览", _solid, fitSolid);
             solid.ToolTip = "左键旋转 · 右键平移 · 滚轮缩放";
             Grid.SetColumn(solid, 2); views.Children.Add(solid);
-            var previewWidth = solidColumn.Width;
-            previewToggle.Click += (s, e) =>
+            void UpdatePreviewVisibility()
             {
-                var show = previewToggle.IsChecked == true;
-                if (!show) previewWidth = solidColumn.Width;
+                var show = _previewToggle.IsChecked == true;
+                if (!show) RememberPreviewShare();
                 solid.Visibility = splitter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                 dividerColumn.Width = new GridLength(show ? 8 : 0);
-                solidColumn.MinWidth = show ? 132 : 0;
-                solidColumn.Width = show ? previewWidth : new GridLength(0);
+                _drawingColumn.Width = new GridLength(1 - _previewShare, GridUnitType.Star);
+                _solidColumn.MinWidth = show ? 132 : 0;
+                _solidColumn.Width = show ? new GridLength(_previewShare, GridUnitType.Star) : new GridLength(0);
                 if (show) QueueSolidPreview();
-            };
+            }
+            _previewToggle.Click += (s, e) => UpdatePreviewVisibility();
+            UpdatePreviewVisibility();
             Grid.SetColumn(views, 1); work.Children.Add(views);
 
-            var tabs = Tabs();
+            var tabs = _propertiesTabs = Tabs();
             var division = AddTab(tabs, "分格");
             Field(division, "面板材料", _material);
             Field(division, "开启方式  K", _opening);
@@ -265,7 +307,14 @@ namespace BatchPdfPublisher.Views
             AddProfile(construction, "分隔框", "中梃型材宽 mm", () => _draft.HasMullion, value => _draft.HasMullion = value,
                 () => _draft.MullionWidth, value => _draft.MullionWidth = value);
             AddNumber(construction, "门边框宽 mm（0 为无）", 0, 500, () => _draft.DoorFrameWidth, value => _draft.DoorFrameWidth = value);
-            AddChoice(construction, "门框形式  N", new[] { "N型", "口型" }, () => _draft.DoorFrameType, value => _draft.DoorFrameType = value);
+            var doorFrame = AddChoice(construction, "门框形式  N", new[] { "N型", "口型" },
+                () => _draft.DoorFrameType, value => _draft.DoorFrameType = value);
+            doorFrame.ToolTip = "按 N 切换 N 型／口型。门框形式应用于标为门扇的分格。";
+            _shortcuts.Add(Key.N, () =>
+            {
+                doorFrame.SelectedItem = _draft.DoorFrameType == "口型" ? "N型" : "口型";
+                _status.Text = "门框已切换为" + _draft.DoorFrameType + "，应用于标为门扇的分格。";
+            });
             AddProfile(construction, "安装缝", "每边 mm", () => _draft.HasInstallationGap, value => ChangeGap(value, _draft.InstallationGap),
                 () => _draft.InstallationGap, value => ChangeGap(_draft.HasInstallationGap, value));
             if (IsBay)
@@ -276,6 +325,7 @@ namespace BatchPdfPublisher.Views
                 AddChoice(bay, "右转折", new[] { "墙", "窗" }, () => _draft.BayRightSide, value => _draft.BayRightSide = value);
                 AddNumber(bay, "右转折进深 mm", 1, 5000, () => BayDepth(2), value => ChangeDepth(2, value));
             }
+            tabs.SelectedIndex = ReadInteger(_preferences, "PropertiesTab", 0, 0, tabs.Items.Count - 1);
             var sizeFields = new StackPanel { Margin = new Thickness(12, 9, 12, 8) };
             sizeFields.Children.Add(_selection);
             sizeFields.Children.Add(dimensions);
@@ -320,7 +370,7 @@ namespace BatchPdfPublisher.Views
             return panel;
         }
 
-        private void AddChoice(Panel panel, string label, string[] choices, Func<string> read, Action<string> write)
+        private ComboBox AddChoice(Panel panel, string label, string[] choices, Func<string> read, Action<string> write)
         {
             var box = Combo(choices);
             Field(panel, label, box);
@@ -329,6 +379,7 @@ namespace BatchPdfPublisher.Views
             {
                 if (!_updating && box.SelectedItem is string value) { write(value); Complete(); }
             };
+            return box;
         }
 
         private TextBox AddNumber(Panel panel, string label, double min, double max, Func<double> read, Action<double> write)
@@ -377,7 +428,12 @@ namespace BatchPdfPublisher.Views
         {
             if (e.Key == Key.Escape) { if (!_canvas.CancelInteraction()) _window.Close(); e.Handled = true; return; }
             for (var element = e.OriginalSource as DependencyObject; element is Visual; element = VisualTreeHelper.GetParent(element))
-                if (element is TextBoxBase || element is ComboBox) return;
+                if (element is TextBoxBase || element is ComboBox box && (e.Key != Key.N || box.IsEditable || box.IsDropDownOpen)) return;
+            if (e.Key == Key.N && e.IsRepeat && (Keyboard.Modifiers & ~ModifierKeys.Shift) == ModifierKeys.None)
+            {
+                e.Handled = true;
+                return;
+            }
             e.Handled = HandleShortcut(e.Key, Keyboard.Modifiers);
         }
 
@@ -394,12 +450,6 @@ namespace BatchPdfPublisher.Views
             {
                 if (_canvas.Selected.Count == 0) ShowError("请先选择要切换开启方式的分格。");
                 else EditPanels(c => { if (!c.IsDeleted) c.Opening = OpeningModes[(_opening.SelectedIndex + 1) % OpeningModes.Length]; });
-                return true;
-            }
-            if (key == Key.N && (_draft.ElevationType ?? "").Contains("门"))
-            {
-                _draft.DoorFrameType = _draft.DoorFrameType == "口型" ? "N型" : "口型";
-                Complete();
                 return true;
             }
             return false;
@@ -606,7 +656,10 @@ namespace BatchPdfPublisher.Views
             QueueSolidPreview();
         }
 
-        private void QueueSolidPreview() => _previewTimer.Start();
+        private void QueueSolidPreview()
+        {
+            if (_window.IsLoaded) _previewTimer.Start();
+        }
 
         private void ShowSolidPreview()
         {
@@ -657,7 +710,9 @@ namespace BatchPdfPublisher.Views
             _draft.CellOpeningModes = string.Join("|", Cells(0).Select(c => c.Opening ?? "固定"));
         }
 
-        private void Apply()
+        private void Apply() => ApplyDraft(false);
+
+        private void ApplyDraft(bool generate)
         {
             try
             {
@@ -671,6 +726,7 @@ namespace BatchPdfPublisher.Views
                     _draft.DoorEdgeDistance = _draft.DoorPlacement == "靠右" ? Math.Max(0, FrameWidth - door.Right) : door.Left;
                 }
                 _source.ApplyDivisionDraft(_draft);
+                _generate = generate;
                 _window.DialogResult = true;
             }
             catch (InvalidOperationException ex) { ShowError(ex.Message); }
@@ -690,7 +746,7 @@ namespace BatchPdfPublisher.Views
         private static IEnumerable<DoorWindowLayoutCell> Ordered(OpeningLayoutEditing state) => state.Cells.OrderByDescending(c => c.Top).ThenBy(c => c.Left);
         private static string Serialize(OpeningLayoutEditing state) => DoorWindowElevationGeometryBuilder.SerializeCellLayout(Ordered(state));
         private static string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
-        private static string WindowSizePath => UserDataPaths.SettingsFile("门窗分格窗口.ini");
+        private static string PreferencesPath => UserDataPaths.SettingsFile("门窗分格窗口.ini");
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr handle);
@@ -710,40 +766,59 @@ namespace BatchPdfPublisher.Views
         {
             _window.MinWidth = Math.Min(875, area.Width);
             _window.MinHeight = Math.Min(530, area.Height);
-            var width = _window.Width;
-            var height = _window.Height;
-            var maximized = false;
-            try
-            {
-                var settings = BppSettings.Read(WindowSizePath);
-                width = ReadSize(settings, "Width", width);
-                height = ReadSize(settings, "Height", height);
-                bool.TryParse(BppSettings.Value(settings, "Maximized", ""), out maximized);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            _window.Width = Math.Max(_window.MinWidth, Math.Min(width, area.Width));
-            _window.Height = Math.Max(_window.MinHeight, Math.Min(height, area.Height));
-            if (maximized) _window.WindowState = WindowState.Maximized;
+            _preferredSize = new Size(ReadNumber(_preferences, "Width", _window.Width, 1, double.MaxValue),
+                ReadNumber(_preferences, "Height", _window.Height, 1, double.MaxValue));
+            _window.Width = Math.Max(_window.MinWidth, Math.Min(_preferredSize.Width, area.Width));
+            _window.Height = Math.Max(_window.MinHeight, Math.Min(_preferredSize.Height, area.Height));
+            _initialSize = new Size(_window.Width, _window.Height);
+            if (bool.TryParse(BppSettings.Value(_preferences, "Maximized", ""), out _maximized) && _maximized)
+                _window.WindowState = WindowState.Maximized;
         }
 
-        private static double ReadSize(IDictionary<string, string> settings, string key, double fallback) =>
-            double.TryParse(BppSettings.Value(settings, key, ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            && value > 0 && !double.IsInfinity(value) ? value : fallback;
+        private static Dictionary<string, string> ReadPreferences()
+        {
+            try { return BppSettings.Read(PreferencesPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
 
-        private void SaveWindowSize()
+        private static double ReadNumber(IDictionary<string, string> settings, string key, double fallback, double min, double max) =>
+            double.TryParse(BppSettings.Value(settings, key, ""), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            && value >= min && value <= max ? value : fallback;
+
+        private static int ReadInteger(IDictionary<string, string> settings, string key, int fallback, int min, int max) =>
+            int.TryParse(BppSettings.Value(settings, key, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            && value >= min && value <= max ? value : fallback;
+
+        private void RememberPreviewShare()
+        {
+            if (!_solidColumn.Width.IsStar) return;
+            var weight = _solidColumn.Width.Value;
+            var total = _drawingColumn.Width.Value + weight;
+            if (total > 0) _previewShare = Math.Max(.05, Math.Min(.95, weight / total));
+        }
+
+        private void SavePreferences()
         {
             var bounds = _window.RestoreBounds;
-            if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0) return;
-            try
+            if (!bounds.IsEmpty && bounds.Width > 0 && bounds.Height > 0)
             {
-                BppSettings.Save(WindowSizePath, new Dictionary<string, string>
-                {
-                    ["Width"] = Number(bounds.Width),
-                    ["Height"] = Number(bounds.Height),
-                    ["Maximized"] = (_window.WindowState == WindowState.Maximized).ToString()
-                });
+                // A smaller work area may temporarily constrain just one dimension.
+                _preferences["Width"] = Number(Math.Abs(bounds.Width - _initialSize.Width) < 1 ? _preferredSize.Width : bounds.Width);
+                _preferences["Height"] = Number(Math.Abs(bounds.Height - _initialSize.Height) < 1 ? _preferredSize.Height : bounds.Height);
             }
+            _preferences["Maximized"] = _maximized.ToString();
+            RememberPreviewShare();
+            _preferences["PreviewShare"] = Number(_previewShare);
+            _preferences["Show3D"] = (_previewToggle.IsChecked == true).ToString();
+            _preferences["PropertiesTab"] = _propertiesTabs.SelectedIndex.ToString(CultureInfo.InvariantCulture);
+            if (int.TryParse(_count.Text, out var splitCount) && splitCount >= 2 && splitCount <= 20)
+                _preferences["SplitCount"] = splitCount.ToString(CultureInfo.InvariantCulture);
+            var step = double.TryParse(_snap.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var enteredStep)
+                && enteredStep >= 0 && enteredStep <= 1000 ? enteredStep : _canvas.Snap;
+            _preferences["MoveStep"] = Number(step);
+            try { BppSettings.Save(PreferencesPath, _preferences); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
@@ -759,12 +834,6 @@ namespace BatchPdfPublisher.Views
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return 5;
-        }
-        private static void SaveStep(double value)
-        {
-            try { File.WriteAllText(StepPath, "鼠标拖动步长毫米=" + Number(value)); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
     }
 }

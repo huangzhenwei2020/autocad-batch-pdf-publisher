@@ -117,6 +117,38 @@ namespace BatchPdfPublisher.Services
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
+        internal static IReadOnlyList<FrameTitleAttribute> ReadTitleAttributes(Document document, FrameDefinition frame, bool allowRecovery = true)
+        {
+            var path = FrameTemplatePaths.ExistingSnapshot(frame);
+            if (allowRecovery && frame.IsCompanyFrame && path == null && !TryRestoreSnapshot(frame, out var recovery))
+                throw new InvalidOperationException(recovery);
+            using (var tr = document?.Database.TransactionManager.StartOpenCloseTransaction())
+            {
+                if (tr != null)
+                {
+                    var blocks = (BlockTable)tr.GetObject(document.Database.BlockTableId, OpenMode.ForRead);
+                    var definition = FindCurrentDefinition(blocks, tr, frame);
+                    if (definition != null) return FrameTitleAttribute.Read(definition, tr);
+                }
+            }
+            path = FrameTemplatePaths.ExistingSnapshot(frame);
+            if (path == null)
+            {
+                if (!allowRecovery) return Array.Empty<FrameTitleAttribute>();
+                if (!TryRestoreSnapshot(frame, out var error)) throw new InvalidOperationException(error);
+                path = FrameTemplatePaths.ExistingSnapshot(frame);
+            }
+            using (var source = new Database(false, true))
+            {
+                source.ReadDwgFile(path, FileOpenMode.OpenForReadAndAllShare, true, string.Empty);
+                using (var tr = source.TransactionManager.StartOpenCloseTransaction())
+                {
+                    var definition = (BlockTableRecord)tr.GetObject(SymbolUtilityServices.GetBlockModelSpaceId(source), OpenMode.ForRead);
+                    return FrameTitleAttribute.Read(definition, tr);
+                }
+            }
+        }
+
         public static bool TryRestoreSnapshot(FrameDefinition frame, out string error)
         {
             error = null;

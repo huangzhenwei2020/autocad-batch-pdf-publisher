@@ -1,5 +1,6 @@
 using BatchPdfPublisher.Models;
 using BatchPdfPublisher.Services;
+using Autodesk.AutoCAD.ApplicationServices;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,6 +18,7 @@ namespace BatchPdfPublisher.Views
         private readonly FrameDefinition _initialFrame;
         private readonly List<FrameDefinition> _frames;
         private readonly DoorWindowLayoutPreviewControl _preview = new DoorWindowLayoutPreviewControl();
+        private readonly FrameProjectTitlePanel _projectInfo;
         private readonly ComboBox _frameChoice = new ComboBox();
         private readonly TextBox _pageGap = new TextBox(), _itemGap = new TextBox(), _boundaryGap = new TextBox();
         private readonly CheckBox _includeSchedule = new CheckBox { Content = "同时插入门窗表" };
@@ -30,8 +32,10 @@ namespace BatchPdfPublisher.Views
         internal bool RangeRequested { get; private set; }
 
         public DoorWindowLayoutPreviewForm(IList<DoorWindowScheduleItem> items, int drawingScale, FrameDefinition selectedFrame,
-            bool includeSchedule, bool includeNotes, bool useTianzhengTitle, IList<DoorWindowScheduleItem> scheduleItems = null, string rangeStatus = null)
+            bool includeSchedule, bool includeNotes, bool useTianzhengTitle, IList<DoorWindowScheduleItem> scheduleItems = null,
+            string rangeStatus = null, Document document = null)
         {
+            _projectInfo = new FrameProjectTitlePanel(document);
             _scheduleItems = scheduleItems;
             _source = DoorWindowElevationInsertionService.ExpandFireRescueElevations(items).Select(item => item.CopyDivisionDraft()).ToList();
             _scale = Math.Max(1, drawingScale);
@@ -50,7 +54,7 @@ namespace BatchPdfPublisher.Views
             var footer = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
             var actions = new StackPanel { Orientation = Orientation.Horizontal };
             actions.Children.Add(Button("取消", Close));
-            actions.Children.Add(Button("确认排版并插入", Confirm, "Publish", true));
+            actions.Children.Add(Button("在 CAD 中放置", Confirm, "Publish", true));
             DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(actions); footer.Children.Add(_summary);
             DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
             var settings = new StackPanel { Margin = new Thickness(10) };
@@ -75,7 +79,12 @@ namespace BatchPdfPublisher.Views
             tools.Children.Add(Button("锁定到本页", _preview.LockSelectedToPage));
             tools.Children.Add(Button("解锁", _preview.UnlockSelected));
             tools.Children.Add(Button("适合视图", _preview.Fit, "Frame"));
-            var preview = Card(Panel("排版预览", _preview, tools));
+            var previewBody = new DockPanel();
+            _projectInfo.Margin = new Thickness(8, 4, 8, 4);
+            DockPanel.SetDock(_projectInfo, Dock.Bottom);
+            previewBody.Children.Add(_projectInfo);
+            previewBody.Children.Add(_preview);
+            var preview = Card(Panel("排版预览", previewBody, tools));
             preview.ToolTip = "拖动门窗调整顺序 · 跨页拖动锁定到目标页 · 滚轮缩放 · 右键平移";
             root.Children.Add(preview); Content = root;
 
@@ -210,6 +219,7 @@ namespace BatchPdfPublisher.Views
         private void RefreshLayout()
         {
             var frame = SelectedFrame();
+            _projectInfo.SetFrame(frame);
             Options = ReadOptions();
             try
             {
@@ -269,7 +279,12 @@ namespace BatchPdfPublisher.Views
             var frame = SelectedFrame();
             if (frame == null) { MessageBox.Show(this, "请选择排版图框。", Title, MessageBoxButton.OK, MessageBoxImage.Information); return; }
             Options = ReadOptions();
-            try { DoorWindowElevationInsertionService.ComputeLayout(_preview.OrderedItems, _scale, frame, Options); }
+            try
+            {
+                DoorWindowElevationInsertionService.ComputeLayout(_preview.OrderedItems, _scale, frame, Options);
+                Options.ProjectTitle = _projectInfo.Capture();
+                _projectInfo.RememberScope();
+            }
             catch (Exception exception) { MessageBox.Show(this, "排版校验失败：" + exception.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); return; }
             SaveMargins();
             DialogResult = true;

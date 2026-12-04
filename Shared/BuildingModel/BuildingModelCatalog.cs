@@ -48,6 +48,7 @@ namespace BatchPdfPublisher.BuildingModel
             [DataMember(EmitDefaultValue = false)] public int SubprojectRevision { get; set; }
             [DataMember(EmitDefaultValue = false)] public List<ProjectDrawingGroup> DrawingGroups { get; set; }
             [DataMember(EmitDefaultValue = false)] public List<ProjectDrawingField> DrawingFields { get; set; }
+            [DataMember(EmitDefaultValue = false)] public Dictionary<string, Dictionary<string, string>> DrawingFrameMappings { get; set; }
         }
         [DataContract] private sealed class RegistryHeader { [DataMember] public List<CaptureHeader> Floors {get;set;} }
         [DataContract] private sealed class CaptureHeader { [DataMember] public DrawingHeader Probe {get;set;} }

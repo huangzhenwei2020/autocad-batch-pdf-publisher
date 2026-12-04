@@ -13,6 +13,7 @@ namespace BatchPdfPublisher.Services
     {
         internal const double DefaultFrameInset = 5;
         internal FrameDefinition Frame;
+        internal FrameProjectTitle ProjectTitle;
         internal int Scale = 25, Start = 1, PageCount;
         internal bool Title, Number;
         internal bool GroupLooseGeometry, UseCurrentLayer;
@@ -200,6 +201,7 @@ namespace BatchPdfPublisher.Services
         {
             if (sheet.RequiresPagination || sheet.Slots.Any(slot => slot.OverflowsFrame))
                 throw new InvalidOperationException("请先解决排版预览中的超出范围或分页提示。");
+            sheet.ProjectTitle?.VerifyCurrent();
             var mm = ExternalCadLibrary.ToUnits(UnitsValue.Millimeters, db.Insunits);
             var assetList = single == null ? sheet.Slots.Select(slot => slot.Asset).ToList() : new List<ExternalCadAsset> { single };
             var sources = new List<Database>();
@@ -225,10 +227,12 @@ namespace BatchPdfPublisher.Services
                         progress?.Invoke("正在插入图框", null, 0, 0);
                         var frameId = resolveFrame(sheet.Frame);
                         var frame = (BlockTableRecord)tr.GetObject(frameId, OpenMode.ForRead);
+                        sheet.ProjectTitle?.VerifyAttributes(frame, tr);
                         var layer = DraftingStandardService.EnsureFrameLayer(db, tr);
                         for (var i = 0; i < sheet.PageCount; i++)
                             DetailLayoutService.AddFrame(space, tr, frame, frameId, sheet.Frame,
-                                origin + new Vector3d(i * (sheet.PageWidth + sheet.PageGap) * mm, 0, 0), sheet.Scale, layer, i + 1, mm, "图库详图");
+                                origin + new Vector3d(i * (sheet.PageWidth + sheet.PageGap) * mm, 0, 0), sheet.Scale, layer, i + 1, mm, "图库详图",
+                                projectTitle: sheet.ProjectTitle);
                     }
                     for (var index = 0; index < sources.Count; index++)
                     {

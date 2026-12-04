@@ -10,10 +10,17 @@ namespace BatchPdfPublisher.Services
     internal static class DoorWindowElevationSuggestionService
     {
         public static void Apply(DoorWindowScheduleItem item)
+            => ApplyDefaults(item, null);
+
+        internal static void ApplyManualType(DoorWindowScheduleItem item, string type)
+            => ApplyDefaults(item, type);
+
+        private static void ApplyDefaults(DoorWindowScheduleItem item, string selectedType)
         {
             if (item == null) return;
+            item.DivisionFitNote = null;
             var code = Regex.Replace((item.Code ?? string.Empty).Trim().ToUpperInvariant(), @"\s+", string.Empty);
-            var type = InferTypeFromCode(code, item.ElevationType);
+            var type = selectedType ?? InferTypeFromCode(code, item.ElevationType);
             item.ElevationType = type;
             ApplyConstructionDefaults(item);
             item.Material = IsWindowType(type) ? "玻璃" : "无";
@@ -22,7 +29,7 @@ namespace BatchPdfPublisher.Services
             item.AtlasName = item.AtlasNameExplicitlySelected && !string.IsNullOrWhiteSpace(item.AtlasName)
                 ? NormalizeAtlasName(item.AtlasName)
                 : InferAtlas(code, type, item.SourceNote);
-            if (string.IsNullOrWhiteSpace(item.Remarks)) item.Remarks = InferFireRating(code);
+            if (string.IsNullOrWhiteSpace(item.Remarks)) item.Remarks = FireDoorRemark(item.Code);
 
             if (type == "推拉门")
             {
@@ -45,11 +52,11 @@ namespace BatchPdfPublisher.Services
                 item.DivisionPreset = item.Width > 1600d ? "三扇等分" : item.Width > 900d ? "双扇等分" : "单扇";
                 item.OpeningMode = "百叶"; return;
             }
-            if (type == "凸窗" || code.StartsWith("TC", StringComparison.OrdinalIgnoreCase))
+            if (type == "凸窗" || selectedType == null && code.StartsWith("TC", StringComparison.OrdinalIgnoreCase))
             {
                 ApplyBayWindowDefaults(item); return;
             }
-            if (type == "拱形窗" || code.StartsWith("GXC", StringComparison.OrdinalIgnoreCase) || code.StartsWith("YX", StringComparison.OrdinalIgnoreCase))
+            if (type == "拱形窗" || selectedType == null && (code.StartsWith("GXC", StringComparison.OrdinalIgnoreCase) || code.StartsWith("YX", StringComparison.OrdinalIgnoreCase)))
             {
                 item.ElevationType = "拱形窗"; item.DivisionPreset = "拱形亮子"; item.OpeningMode = "固定"; return;
             }
@@ -60,10 +67,10 @@ namespace BatchPdfPublisher.Services
         {
             var value = CadOpeningDefaults.NormalizeCode(code);
             if (value.StartsWith("RFM")) return "人防门";
-            if (value.StartsWith("FM") || value.StartsWith("FHM")) return FireType(value, fallback, "防火门");
+            var fireDoorGrade = CadOpeningDefaults.FireDoorGrade(value);
+            if (fireDoorGrade != null) return fireDoorGrade + "级防火门";
             if (value.StartsWith("FC") || value.StartsWith("FHC")) return FireType(value, fallback, "防火窗");
-            if ((fallback ?? "").Contains("防火门"))
-                return value.StartsWith("C", StringComparison.Ordinal) ? "普通窗" : FireType("", fallback, "防火门");
+            if (value == "洞口" || value.StartsWith("DK")) return "洞口";
             if ((fallback ?? "").Contains("防火窗")) return FireType("", fallback, "防火窗");
             if (value.StartsWith("TLM")) return "推拉门";
             if (value.StartsWith("BM")) return "百叶门";
@@ -75,8 +82,8 @@ namespace BatchPdfPublisher.Services
             if (value.StartsWith("GC")) return "高窗";
             if (value.StartsWith("BYC") || value.StartsWith("BY")) return "百叶窗";
             if (value.StartsWith("C")) return "普通窗";
-            if (value.StartsWith("M")) return "普通门";
-            if (fallback == "门") return "普通门";
+            if (value.StartsWith("M") || value.StartsWith("FM") || value.StartsWith("FHM")) return "普通门";
+            if (fallback == "门" || IsFireDoorType(fallback)) return "普通门";
             if (fallback == "窗") return "普通窗";
             return string.IsNullOrWhiteSpace(fallback) ? "待确认" : fallback;
         }
@@ -84,17 +91,21 @@ namespace BatchPdfPublisher.Services
         internal static string ResolveSavedType(DoorWindowScheduleItem item, string savedType)
         {
             var sourceType = InferTypeFromCode(item.Code, item.ElevationType);
-            if (sourceType.Contains("防火") && !sourceType.Contains("等级待确认")) return sourceType;
-            if (sourceType.Contains("防火门"))
-                return FireType("", (savedType ?? "").Contains("防火门") ? savedType : sourceType, "防火门");
+            if (IsFireDoorType(sourceType)) return sourceType;
             if (sourceType.Contains("防火窗"))
-                return FireType("", (savedType ?? "").Contains("防火窗") ? savedType : sourceType, "防火窗");
-            return CorrectWindowClass(item.Code, string.IsNullOrWhiteSpace(savedType) ? item.ElevationType : savedType);
+                return sourceType.Contains("等级待确认") && (savedType ?? "").Contains("防火窗")
+                    ? FireType("", savedType, "防火窗") : sourceType;
+            var preferred = string.IsNullOrWhiteSpace(savedType) ? item.ElevationType : savedType;
+            if (IsFireDoorType(preferred))
+            {
+                var fallback = IsFireDoorType(item.ElevationType) && !string.IsNullOrWhiteSpace(item.SourceCategory)
+                    ? item.SourceCategory : item.ElevationType;
+                return InferTypeFromCode(item.Code, fallback);
+            }
+            return string.IsNullOrWhiteSpace(preferred) ? sourceType : preferred;
         }
 
-        internal static string CorrectWindowClass(string code, string type) =>
-            (type ?? "").Contains("防火门") && CadOpeningDefaults.NormalizeCode(code).StartsWith("C", StringComparison.Ordinal)
-                ? "普通窗" : type;
+        internal static bool IsFireDoorType(string type) => (type ?? string.Empty).Contains("防火门");
 
         public static void ApplyConstructionDefaults(DoorWindowScheduleItem item)
         {
@@ -190,12 +201,98 @@ namespace BatchPdfPublisher.Services
 
         private static void ApplyCustomLayout(DoorWindowScheduleItem item, IList<DoorWindowLayoutCell> cells, string openingMode)
         {
+            if (DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item))
+                DoorWindowElevationGeometryBuilder.AlignTopLights(cells);
             item.DivisionPreset = "自定义";
             item.OpeningMode = openingMode;
             item.CustomCellLayout = DoorWindowElevationGeometryBuilder.SerializeCellLayout(cells);
             item.CellOpeningModes = string.Join("|", cells.Select(x => string.IsNullOrWhiteSpace(x.Opening) ? "固定" : x.Opening));
             item.CustomColumnRatios = item.CustomRowRatios = "1";
             item.CustomColumnWidths = item.CustomRowHeights = null;
+        }
+
+        internal static string SashFamilyCode(DoorWindowScheduleItem item)
+        {
+            var code = item.CadRegistrationCode ?? item.SourceOpeningCode;
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                var match = Regex.Match(item.SourceNote ?? "", @"原编号 (.+?) 存在不同洞口尺寸");
+                code = match.Success ? match.Groups[1].Value : item.Code;
+            }
+            return CadOpeningDefaults.NormalizeCode(code);
+        }
+
+        internal static void ApplySashWidthVariants(IEnumerable<DoorWindowScheduleItem> rows, DoorWindowScheduleItem edited,
+            Func<DoorWindowScheduleItem, bool> hasSavedDivision)
+        {
+            var families = rows.Where(DoorWindowElevationGeometryBuilder.UsesSashWidthPriority)
+                .GroupBy(SashFamilyCode, StringComparer.OrdinalIgnoreCase);
+            foreach (var family in families)
+            {
+                if (family.Key.Length == 0 || (edited != null && !family.Contains(edited))
+                    || family.Select(item => new { item.Width, item.Height }).Distinct().Count() < 2) continue;
+                var source = family.Where(item => item.DivisionPreset == "自定义"
+                        && DoorWindowElevationGeometryBuilder.ParseCellLayout(item.CustomCellLayout).Count != 0)
+                    .OrderByDescending(item => ReferenceEquals(item, edited))
+                    .ThenByDescending(item => item.IsSashDivisionReference)
+                    .ThenByDescending(hasSavedDivision).ThenBy(item => item.Width).ThenBy(item => item.Height).FirstOrDefault();
+                if (source == null) continue;
+                foreach (var target in family)
+                {
+                    target.IsSashDivisionReference = ReferenceEquals(target, source);
+                    if (ReferenceEquals(target, source) || target.ElevationType != source.ElevationType
+                        || Math.Abs(source.Width - target.Width) < .01 && Math.Abs(source.Height - target.Height) < .01) continue;
+                    if (!ApplySashDivision(target, source)) target.DivisionFitNote = "同编号分格无法适配，请检查分格";
+                }
+            }
+        }
+
+        internal static bool ApplySashDivision(DoorWindowScheduleItem target, DoorWindowScheduleItem source)
+        {
+            if (source.DivisionPreset != "自定义" || !DoorWindowElevationGeometryBuilder.FitSashLayout(target,
+                source.CustomCellLayout, out var layout, out var heldWidths)) return false;
+            target.DivisionPreset = "自定义";
+            target.OpeningMode = source.OpeningMode;
+            target.CustomCellLayout = layout;
+            target.CellOpeningModes = string.Join("|", DoorWindowElevationGeometryBuilder.ParseCellLayout(layout).Select(cell => cell.Opening));
+            target.CustomColumnWidths = target.CustomRowHeights = null;
+            target.CustomColumnRatios = target.CustomRowRatios = "1";
+            target.DivisionFitNote = heldWidths ? null : "固定分格无法吸收尺寸差，开启扇已调整";
+            return true;
+        }
+
+        internal static string ReadLegacyGrid(DoorWindowScheduleItem item, double width, double height)
+        {
+            var columnRatios = DoorWindowElevationGeometryBuilder.ParseRatios(item.CustomColumnRatios);
+            var rowRatios = DoorWindowElevationGeometryBuilder.ParseRatios(item.CustomRowRatios);
+            var modes = (item.CellOpeningModes ?? "").Split('|');
+            var gap = item.HasInstallationGap ? item.InstallationGap : 0d;
+            width -= gap * 2d;
+            height -= gap * 2d;
+            if (columnRatios.Count == 0 || rowRatios.Count == 0 || modes.Length != columnRatios.Count * rowRatios.Count
+                || !(width > 0d) || !(height > 0d)) return null;
+            try
+            {
+                var columns = DoorWindowElevationGeometryBuilder.ResolveActualSizes(item.CustomColumnWidths, columnRatios, width, "列宽");
+                var rows = DoorWindowElevationGeometryBuilder.ResolveActualSizes(item.CustomRowHeights, rowRatios, height, "行高");
+                var layout = new List<DoorWindowLayoutCell>();
+                var bottom = 0d;
+                foreach (var row in rows)
+                {
+                    var left = 0d;
+                    foreach (var column in columns)
+                    {
+                        var mode = modes[layout.Count];
+                        layout.Add(new DoorWindowLayoutCell { Left = left, Right = left + column, Bottom = bottom,
+                            Top = bottom + row, Opening = mode, Material = item.Material,
+                            IsDoor = item.ElevationType == "推拉门" && mode.Contains("推拉") });
+                        left += column;
+                    }
+                    bottom += row;
+                }
+                return DoorWindowElevationGeometryBuilder.SerializeCellLayout(layout);
+            }
+            catch (InvalidOperationException) { return null; }
         }
 
         private static void ApplyCombinedDefaults(DoorWindowScheduleItem item)
@@ -208,7 +305,10 @@ namespace BatchPdfPublisher.Services
             cells.Add(new DoorWindowLayoutCell { Left = left, Right = middle, Top = doorHeight, Opening = "左平开", Material = "玻璃", IsDoor = true });
             cells.Add(new DoorWindowLayoutCell { Left = middle, Right = right, Top = doorHeight, Opening = "右平开", Material = "玻璃", IsDoor = true });
             if (height > doorHeight)
-                cells.Add(new DoorWindowLayoutCell { Left = left, Right = right, Bottom = doorHeight, Top = height, Opening = "固定", Material = "玻璃" });
+            {
+                cells.Add(new DoorWindowLayoutCell { Left = left, Right = middle, Bottom = doorHeight, Top = height, Opening = "固定", Material = "玻璃" });
+                cells.Add(new DoorWindowLayoutCell { Left = middle, Right = right, Bottom = doorHeight, Top = height, Opening = "固定", Material = "玻璃" });
+            }
             item.DoorPlacement = "居中"; item.DoorEdgeDistance = 0d;
             ApplyCustomLayout(item, cells, "双扇平开");
             void FixedSide(double start, double end)
@@ -269,7 +369,7 @@ namespace BatchPdfPublisher.Services
             if (string.Equals((type ?? string.Empty).Trim(), "普通门", StringComparison.Ordinal)) return "无";
             if (value.Contains("五金") || value.Contains("附件")) return "《门、窗、幕墙窗用五金附件》（04J631）";
             if (value.Contains("百叶") || value.StartsWith("BY")) return "《百叶窗》（05J624-1）";
-            if (value.Contains("防火") || value.StartsWith("FM") || value.StartsWith("FHM") || value.StartsWith("FC")) return "《防火门窗》（12J609）";
+            if ((type ?? string.Empty).Contains("防火") || value.StartsWith("FC") || value.StartsWith("FHC")) return "《防火门窗》（12J609）";
             if (value.Contains("不锈钢")) return "《不锈钢门窗》（13J602-3）";
             return "《铝合金门窗》（22J603-1）";
         }
@@ -308,10 +408,10 @@ namespace BatchPdfPublisher.Services
         private static bool IsWindowType(string type)
         { return (type ?? string.Empty).Contains("窗") || type == "凸窗" || type == "高窗" || type == "带形窗" || type == "转角窗" || type == "拱形窗" || type == "百叶窗" || type == "门联窗"; }
 
-        private static string InferFireRating(string code)
+        internal static string FireDoorRemark(string code)
         {
-            var match = Regex.Match(code ?? string.Empty, @"^(?:R?FM|FHM)(甲|乙|丙)", RegexOptions.IgnoreCase);
-            return match.Success ? match.Groups[1].Value + "级防火" : string.Empty;
+            var grade = CadOpeningDefaults.FireDoorGrade(CadOpeningDefaults.NormalizeCode(code));
+            return grade != null ? grade + "级防火" : string.Empty;
         }
     }
 }

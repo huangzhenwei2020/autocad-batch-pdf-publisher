@@ -161,7 +161,7 @@ namespace BatchPdfPublisher
         {
             var document = Application.DocumentManager.MdiActiveDocument;
             if (document == null) return;
-            Application.ShowModelessWindow(new BppFrameCreationWindow(document, null));
+            Application.ShowModelessWindow(new BppFrameCreationWindow(document, null, showRegistered: true));
         }
 
         [CommandMethod("WLPROJECT", CommandFlags.Session)]
@@ -893,6 +893,16 @@ namespace BatchPdfPublisher
                 try { File.AppendAllText(Path.Combine(UserDataPaths.LogsDirectory, "door-window-elevation.log"), DateTime.Now.ToString("O") + " window: " + exception + Environment.NewLine); } catch { }
                 Application.ShowAlertDialog("门窗表已经读取，但打开门窗立面窗口失败：\r\n" + exception.Message + "\r\n\r\n详细信息已写入 door-window-elevation.log。");
             }
+        }
+
+        [CommandMethod("WLMCXJ")]
+        [CommandMethod("MCXJ")]
+        public void CreateDoorWindowFromOpening()
+        {
+            var document = Application.DocumentManager.MdiActiveDocument;
+            if (document == null) return;
+            try { DoorWindowElevationForm.CreatePickedElevation(document); }
+            catch (System.Exception error) { document.Editor.WriteMessage("\n框选新建门窗失败：" + error.Message); }
         }
 
         /// <summary>天正图名（TMBZ）只读探针：选择图纸中的图名标注对象，输出其 DXF 名称、

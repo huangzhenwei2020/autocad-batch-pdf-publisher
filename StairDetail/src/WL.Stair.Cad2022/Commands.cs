@@ -79,7 +79,7 @@ namespace WL.Stair.Cad2022
                                 throw new InvalidOperationException("当前没有打开的 CAD 图纸。");
                             if (generateCombinedLayout)
                                 GenerateCombinedLayout(activeDocument, project, calculation,
-                                    selectedLayoutFrame);
+                                    selectedLayoutFrame, settingsWindow.FrameProjectInfo);
                             else
                                 GenerateProject(activeDocument, project, calculation, null);
                         }
@@ -107,7 +107,7 @@ namespace WL.Stair.Cad2022
             Document document,
             StairProjectDefinition project,
             StairProjectCalculationResult calculation,
-            StairSettingsWindow.LayoutFrameOption frame)
+            StairSettingsWindow.LayoutFrameOption frame, object frameProjectInfo)
         {
             var editor = document.Editor;
             var point = editor.GetPoint(frame == null
@@ -223,7 +223,7 @@ namespace WL.Stair.Cad2022
                         project.CombinedLayoutPlacements);
                     stage = "插入图框";
                     InsertRegisteredFrames(frame.RegistrationId, scale, point.Value,
-                        layout.PageCount, pageGapPaper);
+                        layout.PageCount, pageGapPaper, frameProjectInfo);
                     WriteCombinedLayoutLog(stage, "成功，页数=" + layout.PageCount);
                     foreach (var slot in layout.Slots)
                     {
@@ -529,17 +529,19 @@ namespace WL.Stair.Cad2022
         }
 
         private static void InsertRegisteredFrames(string registrationId, int scale,
-            Point3d origin, int pageCount, double pageGap)
+            Point3d origin, int pageCount, double pageGap, object frameProjectInfo)
         {
             var type = AppDomain.CurrentDomain.GetAssemblies()
                 .Select(assembly => assembly.GetType("BatchPdfPublisher.Views.StairLayoutFrameBridge", false))
                 .FirstOrDefault(value => value != null);
-            var method = type == null ? null : type.GetMethod("InsertFrames", BindingFlags.Public | BindingFlags.Static);
+            var method = type?.GetMethod(frameProjectInfo == null ? "InsertFrames" : "InsertFramesWithProjectInfo",
+                BindingFlags.Public | BindingFlags.Static);
             if (method == null) throw new InvalidOperationException("主插件尚未提供整套图框插入服务，请重新加载最新版插件。");
             try
             {
-                method.Invoke(null, new object[] { registrationId, scale, origin.X, origin.Y,
-                    origin.Z, pageCount, pageGap });
+                var arguments = new List<object> { registrationId, scale, origin.X, origin.Y, origin.Z, pageCount, pageGap };
+                if (frameProjectInfo != null) arguments.Add(frameProjectInfo);
+                method.Invoke(null, arguments.ToArray());
             }
             catch (TargetInvocationException exception)
             {

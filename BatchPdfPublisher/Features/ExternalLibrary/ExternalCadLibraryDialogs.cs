@@ -198,6 +198,7 @@ namespace BatchPdfPublisher.Views
     {
         private readonly Document _document;
         private readonly Window _window;
+        private readonly FrameProjectTitlePanel _projectInfo;
         private readonly List<ExternalCadAsset> _assets;
         private readonly List<FrameDefinition> _frames;
         private readonly ListBox _items = new ListBox { AllowDrop = true };
@@ -240,6 +241,7 @@ namespace BatchPdfPublisher.Views
         {
             _document = document;
             _preferences = preferences;
+            _projectInfo = new FrameProjectTitlePanel(document);
             var insert = new ExternalCadLibraryPreferences.InsertState();
             defaults.Snapshot(insert);
             _insertion = new ExternalCadInsertControls(document.Database, preferences.Batch ?? insert);
@@ -260,8 +262,14 @@ namespace BatchPdfPublisher.Views
             _place = MakeButton("在 CAD 中放置", () =>
             {
                 if (Plan == null) return;
-                _insertion.ApplyTo(Plan);
-                _window.DialogResult = true;
+                try
+                {
+                    Plan.ProjectTitle = _projectInfo.Capture();
+                    _insertion.ApplyTo(Plan);
+                    _projectInfo.RememberScope();
+                    _window.DialogResult = true;
+                }
+                catch (Exception error) { _label.Text = error.Message; }
             }, Dock.Right, true, "Publish");
             footer.Children.Add(_place);
             footer.Children.Add(Docked(new Button { Content = "返回图库", IsCancel = true }, Dock.Right));
@@ -314,6 +322,8 @@ namespace BatchPdfPublisher.Views
             nav.Children.Add(_pageText);
             nav.Children.Add(_next = MakeButton("下一张", () => { _page++; PreviewPage(); }));
             center.Children.Add(Docked(PaneFooter(nav), Dock.Bottom));
+            _projectInfo.Margin = new Thickness(10, 0, 10, 6);
+            center.Children.Add(Docked(_projectInfo, Dock.Bottom));
             center.Children.Add(new Border { Margin = new Thickness(10, 0, 10, 10), BorderBrush = Brush("#2D4558"),
                 BorderThickness = new Thickness(1), Child = PreviewSurface() });
             form.CenterPane.Content = center;
@@ -389,6 +399,7 @@ namespace BatchPdfPublisher.Views
                     throw new InvalidOperationException("请输入 1～9999999 的起始编号。");
                 var frame = _include.IsChecked == true ? _frame.SelectedItem as FrameDefinition
                     ?? throw new InvalidOperationException("请选择登记图框。") : null;
+                _projectInfo.SetFrame(frame);
                 var frameInset = 0d;
                 if (frame != null && !TryDistance(_frameInset.Text, out frameInset))
                     throw new InvalidOperationException("排版边框留白须为大于或等于 0 的数值。");

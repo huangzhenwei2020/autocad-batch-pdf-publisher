@@ -25,6 +25,8 @@ namespace BatchPdfPublisher.Views
         private readonly List<FrameDefinition> _frames;
         private readonly CheckedListBox _list = new CheckedListBox { Dock = DockStyle.Fill, IntegralHeight = false, CheckOnClick = true };
         private readonly DetailLayoutPreviewControl _preview = new DetailLayoutPreviewControl();
+        private readonly FrameProjectTitlePanel _projectInfo;
+        private System.Windows.Forms.Integration.ElementHost _projectHost;
         private readonly ComboBox _frame = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
         private readonly ComboBox _scale = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Width = 76 };
         private readonly TextBox _left = Box(), _right = Box(), _top = Box(), _bottom = Box(), _gap = Box(), _pageGap = Box();
@@ -41,6 +43,13 @@ namespace BatchPdfPublisher.Views
         public DetailLayoutForm(Document document)
         {
             _document = document;
+            _projectInfo = new FrameProjectTitlePanel(document);
+            _projectInfo.Margin = new System.Windows.Thickness(10, 4, 10, 4);
+            _projectInfo.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+            {
+                Source = new Uri("/BatchPdfPublisher;component/Features/Publishing/Views/Wpf/BppTheme.xaml", UriKind.Relative)
+            });
+            System.Windows.Documents.TextElement.SetForeground(_projectInfo, System.Windows.Media.Brushes.White);
             _frames = new PublishPlanStore().LoadInsertionFrames().Where(x => x != null && !string.IsNullOrWhiteSpace(x.BlockName)).ToList();
             Text = "大样排版"; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(1050, 690); MinimumSize = new Size(850, 540);
             Font = new Font("Microsoft YaHei UI", 9f); BackColor = Color.White;
@@ -77,7 +86,13 @@ namespace BatchPdfPublisher.Views
             var allNumbers = ButtonFor("全部编号"); allNumbers.Click += (s, e) => SetAllNumbering(true); sourceButtons.Controls.Add(allNumbers);
             var noNumbers = ButtonFor("取消编号"); noNumbers.Click += (s, e) => SetAllNumbering(false); sourceButtons.Controls.Add(noNumbers);
             leftPanel.Controls.Add(sourceButtons, 0, 0); leftPanel.Controls.Add(_list, 0, 1); split.Panel1.Controls.Add(leftPanel);
-            split.Panel2.Controls.Add(_preview); root.Controls.Add(split, 0, 1);
+            _projectHost = new System.Windows.Forms.Integration.ElementHost
+            {
+                Dock = DockStyle.Bottom, Height = 172, Child = _projectInfo, BackColor = Color.FromArgb(22, 37, 49)
+            };
+            split.Panel2.Controls.Add(_preview);
+            split.Panel2.Controls.Add(_projectHost);
+            root.Controls.Add(split, 0, 1);
             _list.SelectedIndexChanged += (s, e) => _preview.SelectIndex(_list.SelectedIndex);
             _list.ItemCheck += (s, e) => BeginInvoke(new Action(() => { if (e.Index >= 0 && e.Index < _items.Count) _items[e.Index].AddIndexNumber = _list.GetItemChecked(e.Index); RefreshLayout(false); }));
             _preview.SelectionChanged += (s, e) => { if (_list.SelectedIndex != _preview.SelectedIndex) _list.SelectedIndex = _preview.SelectedIndex; };
@@ -429,14 +444,21 @@ namespace BatchPdfPublisher.Views
             FrameDefinition frame;
             int scale;
             DetailLayoutOptions options;
+            FrameProjectTitle projectTitle;
             try
             {
                 frame = SelectedFrame(); scale = ParseScale(); options = ReadOptions();
                 DetailLayoutService.ComputeLayout(_items, frame, scale, options);
+                projectTitle = _projectInfo.Capture();
             }
             catch (Exception exception) { MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
             SaveSettings(); Hide(); Exception failure = null;
-            try { await CadCommandContext.ExecuteAsync(() => DetailLayoutService.Insert(_document, _items, frame, scale, options, _frameAnchor)); }
+            try
+            {
+                var placed = 0;
+                await CadCommandContext.ExecuteAsync(() => placed = DetailLayoutService.Insert(_document, _items, frame, scale, options, _frameAnchor, projectTitle));
+                if (placed > 0) _projectInfo.RememberScope();
+            }
             catch (Exception exception) { failure = exception; }
             finally { if (!IsDisposed) { Show(); Activate(); } }
             if (failure != null) MessageBox.Show(this, failure.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -548,7 +570,10 @@ namespace BatchPdfPublisher.Views
         {
             try
             {
-                var frame = SelectedFrame(); var scale = ParseScale(); var options = ReadOptions();
+                var frame = SelectedFrame();
+                _projectInfo.SetFrame(frame);
+                _projectHost.Visible = frame != null;
+                var scale = ParseScale(); var options = ReadOptions();
                 _preview.SetLayout(_items, frame, scale, options, replaceOrder);
                 RefreshSummary();
             }

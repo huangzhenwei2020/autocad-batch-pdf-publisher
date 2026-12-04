@@ -68,7 +68,7 @@ namespace BatchPdfPublisher.Views
             return window;
         }
 
-        internal static bool? Show(Window window, Window owner, bool constrainToPrimaryWorkArea = true)
+        internal static bool? Show(Window window, Window owner, bool constrainToPrimaryWorkArea = true, bool persistCadWindowBounds = true)
         {
             ConfigureWindow(window);
             if (constrainToPrimaryWorkArea)
@@ -82,7 +82,8 @@ namespace BatchPdfPublisher.Views
                 return window.ShowDialog();
             }
 
-            return AcApplication.ShowModalWindow(window);
+            return persistCadWindowBounds ? AcApplication.ShowModalWindow(window) :
+                AcApplication.ShowModalWindow(AcApplication.MainWindow.Handle, window, false);
         }
 
         internal static string ChooseFolder(Window owner, string initial)

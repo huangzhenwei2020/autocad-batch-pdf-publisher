@@ -21,12 +21,15 @@ namespace BatchPdfPublisher.Views
         private readonly Document _document;
         private DoorWindowScheduleReadResult _source;
         private DoorWindowScheduleReadResult _baseSource;
+        private DoorWindowScheduleReadResult _registeredSource;
         private readonly BindingList<DoorWindowScheduleItem> _rows = new BindingList<DoorWindowScheduleItem>();
+        private readonly HashSet<string> _removedRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly DataGrid _grid = new DataGrid();
         private readonly DoorWindowElevationPreviewControl _preview = new DoorWindowElevationPreviewControl();
         private readonly TextBlock _sourceLabel = Text("", 12, true);
         private readonly TextBlock _status = Text("", 12, true);
         private static readonly string[] DoorWindowTypes = { "普通窗", "高窗", "带形窗", "转角窗", "拱形窗", "凸窗", "百叶窗", "甲级防火窗", "乙级防火窗", "丙级防火窗", "防火窗（等级待确认）", "普通门", "推拉门", "甲级防火门", "乙级防火门", "丙级防火门", "防火门（等级待确认）", "人防门", "百叶门", "门联窗", "洞口", "待确认" };
+        private static readonly string[] OpeningTypes = DoorWindowTypes.Where(type => type != "待确认" && type != "洞口").ToArray();
         private readonly ComboBox _batchType = Combo(new[] { "不修改" }.Concat(DoorWindowTypes).ToArray());
         private readonly ComboBox _filterType = Combo(new[] { "全部类型" }.Concat(DoorWindowTypes).ToArray());
         private readonly ComboBox _batchDivision = Combo(new[] { "不修改", "未设置", "单扇", "双扇等分", "三扇等分", "四扇等分", "五扇等分", "拱形亮子", "上亮", "侧亮", "上亮+侧亮", "门联窗", "自定义" });
@@ -42,7 +45,7 @@ namespace BatchPdfPublisher.Views
         private bool _baseSourceWasLayered;
         private readonly List<FloorScheduleSource> _floorSources = new List<FloorScheduleSource>();
         private readonly ComboBox _templateChoice = new ComboBox { MinHeight = 30 };
-        private readonly DoorWindowElevationStore _store = new DoorWindowElevationStore();
+        private readonly DoorWindowElevationStore _store;
         private readonly DoorWindowElevationTemplateStore _templateStore = new DoorWindowElevationTemplateStore();
         private bool _propagatingGridEdit;
 
@@ -54,6 +57,7 @@ namespace BatchPdfPublisher.Views
             public string SourceColumnName;
             public string SourceLabel;
             public string CadRegistrationStoreyId;
+            public string[] CadRegistrationFloorNames;
             public int CadRegistrationFloorCount;
             public List<DoorWindowScheduleItem> Items = new List<DoorWindowScheduleItem>();
         }
@@ -62,6 +66,10 @@ namespace BatchPdfPublisher.Views
         {
             _document = document;
             _source = _baseSource = source ?? throw new ArgumentNullException(nameof(source));
+            var project = new PublishPlanStore().GetActiveProject();
+            _store = new DoorWindowElevationStore(project);
+            _manualRowsPath = DoorWindowElevationStore.ManualRowsPath(project);
+            _manualRows = DoorWindowElevationStore.LoadManualRows(_manualRowsPath);
             Setup(this, "批量门窗立面", 1380, 790, 870, 535);
             BppDialog.ConfigureWindow(this);
             Content = Build();
@@ -85,42 +93,16 @@ namespace BatchPdfPublisher.Views
             var prepared = new List<DoorWindowScheduleItem>();
             var preferences = _store.LoadForActiveProject();
             var savedScale = preferences.Select(x => x.DrawingScale).FirstOrDefault(x => x > 0); if (savedScale > 0) _drawingScale.Text = "1:" + savedScale;
-            foreach (var item in source.Items)
+            foreach (var original in source.Items)
             {
-                // 先按"编号 + 宽 + 高"精确匹配，匹配不到再退回"只按编号"匹配 ——
-                // 编号没变、洞口尺寸调整过的门窗也要沿用上次保存的类型/分格/开启等设置。
-                // （这一处曾只剩一个孤立的分号：续行被误删，导致尺寸改过就不再回填。）
-                var preference = preferences.FirstOrDefault(x => string.Equals(x.Code, item.Code, StringComparison.OrdinalIgnoreCase) && Math.Abs(x.Width - item.Width) < 0.01 && Math.Abs(x.Height - item.Height) < 0.01)
-                    ?? preferences.FirstOrDefault(x => string.Equals(x.Code, item.Code, StringComparison.OrdinalIgnoreCase));
-                if (preference != null)
-                {
-                    item.ElevationType = DoorWindowElevationSuggestionService.ResolveSavedType(item, preference.ElevationType);
-                    item.DivisionPreset = preference.DivisionPreset; item.OpeningMode = preference.OpeningMode;
-                    if (item.ElevationType == "门") item.ElevationType = "普通门";
-                    else if (item.ElevationType == "窗") item.ElevationType = "普通窗";
-                    else if (item.ElevationType == "防火门") item.ElevationType = "防火门（等级待确认）";
-                    else if (item.ElevationType == "防火窗") item.ElevationType = "防火窗（等级待确认）";
-                    if (item.OpeningMode == "推拉") item.OpeningMode = "右推拉";
-                    item.HasInstallationGap = preference.HasInstallationGap;
-                    item.InstallationGap = preference.InstallationGap > 0 ? preference.InstallationGap : 20d;
-                    item.HasOuterFrame = preference.HasOuterFrame; item.OuterFrameWidth = preference.OuterFrameWidth > 0 ? preference.OuterFrameWidth : 50d;
-                    item.HasMullion = preference.HasMullion; item.MullionWidth = preference.MullionWidth > 0 ? preference.MullionWidth : 50d; item.DoorFrameType = string.IsNullOrWhiteSpace(preference.DoorFrameType) ? "N型" : preference.DoorFrameType; item.DoorFrameWidth = Math.Max(0d, preference.DoorFrameWidth);
-                    item.CustomColumnRatios = preference.CustomColumnRatios; item.CustomRowRatios = preference.CustomRowRatios;
-                    item.CustomColumnWidths = preference.CustomColumnWidths; item.CustomRowHeights = preference.CustomRowHeights; item.CellOpeningModes = preference.CellOpeningModes;
-                    item.CustomCellLayout = preference.CustomCellLayout;
-                    item.DoorPlacement = preference.DoorPlacement; item.DoorEdgeDistance = preference.DoorEdgeDistance;
-                    item.BayLeftSide = string.IsNullOrWhiteSpace(preference.BayLeftSide) ? "墙" : preference.BayLeftSide;
-                    item.BayRightSide = string.IsNullOrWhiteSpace(preference.BayRightSide) ? "墙" : preference.BayRightSide;
-                    item.BayLeftDepth = preference.BayLeftDepth > 0d ? preference.BayLeftDepth : 600d;
-                    item.BayRightDepth = preference.BayRightDepth > 0d ? preference.BayRightDepth : 600d;
-                    item.BayLeftCellLayout = preference.BayLeftCellLayout;
-                    item.BayRightCellLayout = preference.BayRightCellLayout;
-                    item.Material = string.IsNullOrWhiteSpace(preference.Material) ? item.Material : preference.Material;
-                    ApplySavedAtlas(item, preference); item.Remarks = preference.Remarks;
-                    if (preference.HasSillHeight && !item.SillHeightFromCadRegistration) { item.SillHeight = preference.SillHeight; item.SillHeightSuppressed = preference.SillHeightSuppressed; }
-                }
-                UpdateStatus(item); prepared.Add(item);
+                var item = CloneScheduleItem(original);
+                ApplyPreferences(item, preferences);
+                prepared.Add(item);
             }
+            ApplySashWidthVariants(prepared, preferences);
+            prepared.RemoveAll(IsRemovedFromTable);
+            prepared.AddRange(_manualRows);
+            foreach (var item in prepared) UpdateStatus(item);
             foreach (var item in DoorWindowTypeOrdering.Sort(prepared)) _rows.Add(item);
             DoorWindowTypeOrdering.Renumber(_rows);
             _rows.RaiseListChangedEvents = true; _rows.ResetBindings();
@@ -129,38 +111,35 @@ namespace BatchPdfPublisher.Views
             Dispatcher.BeginInvoke(new Action(SelectFirstRow));
         }
 
-        private bool LoadFloorStatisticsSource(DoorWindowScheduleReadResult source, bool retainRegisteredSettings = false)
+        private bool LoadFloorStatisticsSource(DoorWindowScheduleReadResult source)
         {
             if (source == null || !source.HasFloorStatistics) return false;
             _floorSourcesCleared = false;
             _baseSourceWasLayered = true;
-            var previous = retainRegisteredSettings ? _floorSources.Where(floor => floor.SourceLabel == "楼层登记").ToList() : null;
             _baseSource = source; _floorSources.Clear();
+            _registeredSource = null;
             var preferences = _store.LoadForActiveProject();
             _floorSources.AddRange(source.FloorColumns.Select(column => ReadFloorSource(source, column, preferences)));
-            if (previous != null)
-                foreach (var floor in _floorSources)
-                {
-                    var old = previous.FirstOrDefault(item => string.Equals(item.CadRegistrationStoreyId,
-                        floor.CadRegistrationStoreyId, StringComparison.OrdinalIgnoreCase));
-                    if (old == null) continue;
-                    if (!SameFloor(old.FloorName, old.SourceColumnName)) floor.FloorName = old.FloorName;
-                    if (old.FloorCount != old.CadRegistrationFloorCount) floor.FloorCount = old.FloorCount;
-                }
             _showFloorStatistics = true;
-            RebuildFloorStatistics(preserveRows: retainRegisteredSettings);
+            RebuildFloorStatistics();
             _status.Text = "已识别该表包含分层统计，已自动开启每层单独统计。";
             return true;
         }
 
         private static void ApplyPreferences(DoorWindowScheduleItem item, IEnumerable<DoorWindowElevationPreference> preferences)
         {
-            // 同 LoadSchedule：精确匹配失败时退回"只按编号"匹配（分层统计重建时同样适用）。
-            var preference = preferences.FirstOrDefault(x => string.Equals(x.Code, item.Code, StringComparison.OrdinalIgnoreCase) && Math.Abs(x.Width - item.Width) < 0.01 && Math.Abs(x.Height - item.Height) < 0.01)
+            var exact = ExactPreference(item, preferences);
+            var preference = exact
+                ?? FindSashFamilyPreference(item, preferences)
                 ?? preferences.FirstOrDefault(x => string.Equals(x.Code, item.Code, StringComparison.OrdinalIgnoreCase));
+            item.ElevationType = DoorWindowElevationSuggestionService.ResolveSavedType(item, preference?.ElevationType);
+            if (item.ElevationType == "门") item.ElevationType = "普通门";
+            else if (item.ElevationType == "窗") item.ElevationType = "普通窗";
+            else if (item.ElevationType == "防火窗") item.ElevationType = "防火窗（等级待确认）";
             if (preference == null) return;
-            item.ElevationType = DoorWindowElevationSuggestionService.ResolveSavedType(item, preference.ElevationType);
-            item.DivisionPreset = preference.DivisionPreset; item.OpeningMode = preference.OpeningMode;
+            item.IsSashDivisionReference = exact?.IsSashDivisionReference == true;
+            item.DivisionPreset = preference.DivisionPreset;
+            item.OpeningMode = preference.OpeningMode == "推拉" ? "右推拉" : preference.OpeningMode;
             item.HasInstallationGap = preference.HasInstallationGap; item.InstallationGap = preference.InstallationGap > 0 ? preference.InstallationGap : 20d;
             item.HasOuterFrame = preference.HasOuterFrame; item.OuterFrameWidth = preference.OuterFrameWidth > 0 ? preference.OuterFrameWidth : 50d;
             item.HasMullion = preference.HasMullion; item.MullionWidth = preference.MullionWidth > 0 ? preference.MullionWidth : 50d; item.DoorFrameType = string.IsNullOrWhiteSpace(preference.DoorFrameType) ? "N型" : preference.DoorFrameType; item.DoorFrameWidth = Math.Max(0d, preference.DoorFrameWidth);
@@ -170,8 +149,41 @@ namespace BatchPdfPublisher.Views
             item.BayLeftDepth = preference.BayLeftDepth > 0d ? preference.BayLeftDepth : 600d; item.BayRightDepth = preference.BayRightDepth > 0d ? preference.BayRightDepth : 600d;
             item.BayLeftCellLayout = preference.BayLeftCellLayout; item.BayRightCellLayout = preference.BayRightCellLayout;
             item.Material = string.IsNullOrWhiteSpace(preference.Material) ? item.Material : preference.Material; ApplySavedAtlas(item, preference); item.Remarks = preference.Remarks;
+            if (DoorWindowElevationSuggestionService.IsFireDoorType(preference.ElevationType)
+                && (string.IsNullOrWhiteSpace(item.Remarks) || item.Remarks == "甲级防火" || item.Remarks == "乙级防火" || item.Remarks == "丙级防火"))
+                item.Remarks = DoorWindowElevationSuggestionService.FireDoorRemark(item.Code);
             if (preference.HasSillHeight && !item.SillHeightFromCadRegistration) { item.SillHeight = preference.SillHeight; item.SillHeightSuppressed = preference.SillHeightSuppressed; }
             item.GenerateFireRescueElevation = preference.GenerateFireRescueElevation;
+            if (DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item) && item.DivisionPreset == "自定义")
+            {
+                if (string.IsNullOrWhiteSpace(item.CustomCellLayout))
+                    item.CustomCellLayout = DoorWindowElevationSuggestionService.ReadLegacyGrid(item, preference.Width, preference.Height);
+                DoorWindowElevationSuggestionService.ApplySashDivision(item, item);
+            }
+        }
+
+        private static DoorWindowElevationPreference ExactPreference(DoorWindowScheduleItem item,
+            IEnumerable<DoorWindowElevationPreference> preferences) => preferences.FirstOrDefault(x =>
+                string.Equals(x.Code, item.Code, StringComparison.OrdinalIgnoreCase)
+                && Math.Abs(x.Width - item.Width) < .01 && Math.Abs(x.Height - item.Height) < .01);
+
+        private static DoorWindowElevationPreference FindSashFamilyPreference(DoorWindowScheduleItem item,
+            IEnumerable<DoorWindowElevationPreference> preferences)
+        {
+            if (!DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item)) return null;
+            var code = DoorWindowElevationSuggestionService.SashFamilyCode(item);
+            if (code.Length == 0) return null;
+            return preferences.Where(x => string.Equals(x.SourceOpeningCode ?? x.Code, code, StringComparison.OrdinalIgnoreCase)
+                    && x.DivisionPreset == "自定义" && !string.IsNullOrWhiteSpace(x.CustomCellLayout))
+                .OrderByDescending(x => x.IsSashDivisionReference)
+                .ThenBy(x => Math.Abs(x.Width - item.Width)).ThenBy(x => Math.Abs(x.Height - item.Height)).FirstOrDefault();
+        }
+
+        private static void ApplySashWidthVariants(IEnumerable<DoorWindowScheduleItem> items,
+            IEnumerable<DoorWindowElevationPreference> preferences, DoorWindowScheduleItem edited = null)
+        {
+            DoorWindowElevationSuggestionService.ApplySashWidthVariants(items, edited,
+                item => !string.IsNullOrWhiteSpace(ExactPreference(item, preferences)?.CustomCellLayout));
         }
 
         private static void ApplySavedAtlas(DoorWindowScheduleItem item, DoorWindowElevationPreference preference)
@@ -196,6 +208,7 @@ namespace BatchPdfPublisher.Views
                 SourceHandle = source.SourceHandle,
                 SourceColumnName = column?.FloorName,
                 CadRegistrationStoreyId = column?.CadRegistrationStoreyId,
+                CadRegistrationFloorNames = column?.CadRegistrationFloorNames,
                 CadRegistrationFloorCount = column?.FloorCount ?? 1,
                 SourceLabel = source.SourceDxfName == "CAD 楼层登记门窗表" ? "楼层登记" : "CAD 门窗表"
             };
@@ -207,7 +220,8 @@ namespace BatchPdfPublisher.Views
                     column.CadRegistrationStoreyId == null ? SameFloor(value.FloorName, column.FloorName)
                         : string.Equals(value.CadRegistrationStoreyId, column.CadRegistrationStoreyId, StringComparison.OrdinalIgnoreCase))?.PerFloorQuantity ?? 0;
                 item.FloorQuantities.Clear();
-                if (column != null) { ApplyPreferences(item, preferences); UpdateStatus(item); }
+                if (column != null) ApplyPreferences(item, preferences);
+                else item.ElevationType = DoorWindowElevationSuggestionService.ResolveSavedType(item, null);
                 floor.Items.Add(item);
             }
             return floor;
@@ -224,6 +238,7 @@ namespace BatchPdfPublisher.Views
         private void RebuildFloorStatistics(bool preserveRows = false)
         {
             if (_floorSources.Count == 0) return;
+            var registered = _floorSources.Count(IsRegisteredSource);
             var merged = new DoorWindowScheduleReadResult
             {
                 SourceDxfName = "分层门窗统计", SourceHandle = string.Join(",", _floorSources.Select(x => x.SourceHandle).Where(x => !string.IsNullOrWhiteSpace(x))),
@@ -234,16 +249,16 @@ namespace BatchPdfPublisher.Views
                 .GroupBy(x => (x.item.Code ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase))
             {
                 var variants = codeGroup.GroupBy(x => x.item.Width.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "×" + x.item.Height.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "|" + (x.item.ElevationType ?? string.Empty)
-                    + (_baseSource?.SourceDxfName == "CAD 楼层登记门窗表" ? "|" + x.item.SillHeightSuppressed + "|" + x.item.SillHeight.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "")).ToList();
+                    + (registered > 0 ? "|" + x.item.SillHeightSuppressed + "|" + x.item.SillHeight.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "")).ToList();
                 foreach (var variant in variants)
                 {
-                    var first = variant.First().item;
-                    var combined = CloneScheduleItem(first); ApplyPreferences(combined, preferences);
+                    var first = (variant.FirstOrDefault(x => IsRegisteredSource(x.floor) && x.item.Quantity > 0) ?? variant.First()).item;
+                    var combined = CloneScheduleItem(first);
                     combined.FloorQuantities.Clear();
                     foreach (var floor in _floorSources)
                     {
                         var quantity = floor.Items.Where(x => string.Equals(x.Code, first.Code, StringComparison.OrdinalIgnoreCase) && Math.Abs(x.Width - first.Width) < .01d && Math.Abs(x.Height - first.Height) < .01d && string.Equals(x.ElevationType, first.ElevationType, StringComparison.Ordinal)
-                            && (_baseSource?.SourceDxfName != "CAD 楼层登记门窗表" || (x.SillHeightSuppressed == first.SillHeightSuppressed && x.SillHeight == first.SillHeight))).Sum(x => Math.Max(0, x.Quantity));
+                            && (registered == 0 || (x.SillHeightSuppressed == first.SillHeightSuppressed && x.SillHeight == first.SillHeight))).Sum(x => Math.Max(0, x.Quantity));
                         combined.FloorQuantities.Add(new DoorWindowFloorQuantity { FloorName = floor.FloorName, PerFloorQuantity = quantity,
                             FloorCount = floor.FloorCount, CadRegistrationStoreyId = floor.CadRegistrationStoreyId });
                     }
@@ -253,8 +268,14 @@ namespace BatchPdfPublisher.Views
             }
             // 保持原门窗表规则：同一原编号出现不同尺寸/类型时分行，并自动追加 A、B…后缀。
             // 分层统计只负责汇总各层数量，不能把这一可生成场景重新判定为冲突。
-            if (_baseSource?.SourceDxfName != "CAD 楼层登记门窗表") TianzhengDoorWindowService.AssignSizeSuffixes(merged.Items);
-            else { merged.SourceDxfName = "CAD 楼层登记门窗表"; merged.Adapter = _floorSources.Count + " 个已登记楼层"; }
+            if (registered != _floorSources.Count) TianzhengDoorWindowService.AssignSizeSuffixes(merged.Items);
+            if (registered > 0)
+            {
+                if (registered == _floorSources.Count) merged.SourceDxfName = "CAD 楼层登记门窗表";
+                merged.Adapter = registered + " 个登记来源" + (registered == _floorSources.Count
+                    ? "" : " · " + (_floorSources.Count - registered) + " 个门窗表来源");
+            }
+            foreach (var item in merged.Items) ApplyPreferences(item, preferences);
             var current = preserveRows ? CurrentItem : null;
             var selection = preserveRows ? _grid.SelectedItems.OfType<DoorWindowScheduleItem>().ToArray() : Array.Empty<DoorWindowScheduleItem>();
             if (preserveRows)
@@ -262,7 +283,7 @@ namespace BatchPdfPublisher.Views
                 for (var index = 0; index < merged.Items.Count; index++)
                 {
                     var row = merged.Items[index];
-                    var matches = _rows.Where(old => string.Equals(old.Code, row.Code, StringComparison.OrdinalIgnoreCase)
+                    var matches = _rows.Where(old => !_manualRows.Contains(old) && string.Equals(old.Code, row.Code, StringComparison.OrdinalIgnoreCase)
                         && Math.Abs(old.Width - row.Width) < .01 && Math.Abs(old.Height - row.Height) < .01
                         && string.Equals(old.CadRegistrationCode, row.CadRegistrationCode, StringComparison.OrdinalIgnoreCase)
                         && old.CadRegistrationSill.Equals(row.CadRegistrationSill)).Take(2).ToList();
@@ -273,9 +294,11 @@ namespace BatchPdfPublisher.Views
                     merged.Items[index] = prior;
                 }
             }
+            ApplySashWidthVariants(merged.Items, preferences);
+            foreach (var item in merged.Items) UpdateStatus(item);
             // 分层汇总行直接作为当前网格数据载入，不能再次按普通门窗表流程重建并覆盖楼层明细。
             _source = merged; _rows.RaiseListChangedEvents = false; _rows.Clear();
-            foreach (var item in DoorWindowTypeOrdering.Sort(merged.Items)) _rows.Add(item);
+            foreach (var item in DoorWindowTypeOrdering.Sort(merged.Items.Where(item => !IsRemovedFromTable(item)).Concat(_manualRows))) _rows.Add(item);
             DoorWindowTypeOrdering.Renumber(_rows); _rows.RaiseListChangedEvents = true; _rows.ResetBindings();
             _sourceLabel.Text = merged.SourceDxfName + " · " + merged.Adapter + " · 分层统计";
             RefreshFloorView(); RefreshRows();
@@ -283,7 +306,7 @@ namespace BatchPdfPublisher.Views
             foreach (var row in selection)
                 if (_visibleRows.Contains(row) && !_grid.SelectedItems.Contains(row)) _grid.SelectedItems.Add(row);
             SelectFirstRow(); UpdateSummary();
-            _status.Text = _baseSource?.UsedCadRegistrationReference == true
+            _status.Text = registered > 0 && _registeredSource?.UsedCadRegistrationReference == true
                 ? "已用原图门窗表补齐登记编号，登记总数保持一致。"
                 : "已统计 " + _floorSources.Count + " 个楼层表；总数量已按普通层直接相加、标准层按单层数量×层数计算。";
         }
@@ -292,15 +315,16 @@ namespace BatchPdfPublisher.Views
         {
             var clone = new DoorWindowScheduleItem
             {
-                Selected = x.Selected, GenerateFireRescueElevation = x.GenerateFireRescueElevation, Sequence = x.Sequence, Code = x.Code, CadRegistrationCode = x.CadRegistrationCode, CadRegistrationSill = x.CadRegistrationSill, SourceCategory = x.SourceCategory, Width = x.Width, Height = x.Height, Quantity = x.Quantity,
+                Selected = x.Selected, GenerateFireRescueElevation = x.GenerateFireRescueElevation, Sequence = x.Sequence, Code = x.Code, SourceOpeningCode = x.SourceOpeningCode, CadRegistrationCode = x.CadRegistrationCode, CadRegistrationSill = x.CadRegistrationSill, SourceCategory = x.SourceCategory, Width = x.Width, Height = x.Height, Quantity = x.Quantity,
                 SourceNote = x.SourceNote, Material = x.Material, AtlasName = x.AtlasName, AtlasNameExplicitlySelected = x.AtlasNameExplicitlySelected, Remarks = x.Remarks, SillHeight = x.SillHeight, SillHeightSuppressed = x.SillHeightSuppressed, SillHeightFromCadRegistration = x.SillHeightFromCadRegistration,
-                ElevationType = DoorWindowElevationSuggestionService.CorrectWindowClass(x.Code, x.ElevationType),
+                ElevationType = x.ElevationType,
                 DivisionPreset = x.DivisionPreset, OpeningMode = x.OpeningMode, HasInstallationGap = x.HasInstallationGap, InstallationGap = x.InstallationGap,
                 HasOuterFrame = x.HasOuterFrame, OuterFrameWidth = x.OuterFrameWidth, HasMullion = x.HasMullion, MullionWidth = x.MullionWidth, DoorFrameType = x.DoorFrameType, DoorFrameWidth = x.DoorFrameWidth,
                 DrawingScale = x.DrawingScale, CustomColumnRatios = x.CustomColumnRatios, CustomRowRatios = x.CustomRowRatios, CustomColumnWidths = x.CustomColumnWidths,
                 CustomRowHeights = x.CustomRowHeights, CustomCellLayout = x.CustomCellLayout, CellOpeningModes = x.CellOpeningModes, DoorPlacement = x.DoorPlacement, DoorEdgeDistance = x.DoorEdgeDistance,
                 BayLeftSide = x.BayLeftSide, BayRightSide = x.BayRightSide, BayLeftDepth = x.BayLeftDepth, BayRightDepth = x.BayRightDepth, BayLeftCellLayout = x.BayLeftCellLayout,
-                BayRightCellLayout = x.BayRightCellLayout, Status = x.Status, SourceRow = x.SourceRow, LockedPage = x.LockedPage
+                BayRightCellLayout = x.BayRightCellLayout, Status = x.Status, DivisionFitNote = x.DivisionFitNote,
+                IsSashDivisionReference = x.IsSashDivisionReference, SourceRow = x.SourceRow, LockedPage = x.LockedPage
             };
             foreach (var quantity in x.FloorQuantities)
                 clone.FloorQuantities.Add(new DoorWindowFloorQuantity { FloorName = quantity.FloorName, PerFloorQuantity = quantity.PerFloorQuantity,
@@ -437,9 +461,21 @@ namespace BatchPdfPublisher.Views
                 _status.Text = "请先补齐门窗洞口尺寸。";
                 return;
             }
-            if (!DoorWindowDivisionWindow.Edit(item, this)) return;
-            UpdateStatus(item);
+            var isManual = _manualRows.Contains(item);
+            var generate = false;
+            var applied = isManual ? DoorWindowDivisionWindow.EditForPlacement(item, this, out generate)
+                : DoorWindowDivisionWindow.Edit(item, this);
+            if (!applied) return;
+            if (DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item))
+            {
+                DoorWindowElevationSuggestionService.ApplySashDivision(item, item);
+                if (!isManual)
+                    ApplySashWidthVariants(_rows.Where(row => !_manualRows.Contains(row)), _store.LoadForActiveProject(), item);
+            }
+            foreach (var row in _rows) UpdateStatus(row);
             RefreshRows(); UpdateSummary(); UpdatePreview();
+            if (isManual) StoreManualRows();
+            if (generate && CanGenerate(item)) GenerateManualElevation(item);
         }
 
         private void UpdateStatus(DoorWindowScheduleItem item)
@@ -478,22 +514,100 @@ namespace BatchPdfPublisher.Views
             var selected = _rows.Count(x => x.Selected);
             _checkedSummary.Text = "已勾选 " + selected + " 项";
             _insertButton.IsEnabled = selected > 0;
+            _clearTableButton.IsEnabled = _rows.Count > 0 || _floorSources.Count > 0 || _baseSource?.Items.Count > 0;
+            _emptyTable.Text = _rows.Count > 0 ? "没有匹配的门窗" : "暂无门窗，可拾取门窗表或新建门窗。";
             _headerSummary.Text = "共 " + _rows.Count + " 种门窗";
             _headerSummary.ToolTip = _sourceLabel.Text;
             _status.Text = "参数完整 " + ready + " 项" + (conflicts > 0 ? " · 待检查 " + conflicts + " 项" : string.Empty);
         }
 
+        private static string RemovedRowKey(DoorWindowScheduleItem item) => FormattableString.Invariant(
+            $"{(item.SourceOpeningCode ?? item.Code ?? string.Empty).Trim()}\t{item.Width:0.###}\t{item.Height:0.###}\t{item.SourceCategory}\t{item.CadRegistrationCode}\t{item.CadRegistrationSill:R}");
+
+        private bool IsRemovedFromTable(DoorWindowScheduleItem item) => _removedRows.Contains(RemovedRowKey(item));
+
+        private void DeleteTableRow(DoorWindowScheduleItem item)
+        {
+            if (!_rows.Contains(item) || MessageBox.Show(this, $"从当前门窗统计表删除「{item.Code}」（{item.SizeText}）？",
+                "删除门窗", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            CommitGridEdits();
+            try
+            {
+                if (_manualRows.Contains(item))
+                {
+                    DoorWindowElevationStore.SaveManualRows(_manualRowsPath, _manualRows.Where(row => row != item).ToList());
+                    _manualRows.Remove(item);
+                    _openingRanges.Remove(item);
+                }
+                else
+                {
+                    var key = RemovedRowKey(item);
+                    _removedRows.Add(key);
+                    try { SaveSession(); }
+                    catch { _removedRows.Remove(key); throw; }
+                }
+                _rows.Remove(item);
+                DoorWindowTypeOrdering.Renumber(_rows);
+                RefreshRows();
+                UpdateSummary();
+                UpdatePreview();
+                _status.Text = "已删除门窗「" + item.Code + "」。";
+            }
+            catch (Exception error) { _status.Text = "删除门窗失败：" + error.Message; }
+        }
+
+        private void ClearDoorWindowTable()
+        {
+            if (!_clearTableButton.IsEnabled || MessageBox.Show(this,
+                $"清空当前门窗表中的 {_rows.Count} 项门窗以及本表选用的楼层来源？届时可重新拾取门窗表或加载楼层登记。",
+                "清空门窗表", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            CommitGridEdits();
+            try
+            {
+                var hadManualRows = _manualRows.Count > 0;
+                if (hadManualRows) DoorWindowElevationStore.SaveManualRows(_manualRowsPath, new List<DoorWindowScheduleItem>());
+                try { _store.SaveSession(_showFloorStatistics, null, null, null, true, false); }
+                catch
+                {
+                    if (hadManualRows) DoorWindowElevationStore.SaveManualRows(_manualRowsPath, _manualRows);
+                    throw;
+                }
+                _manualRows.Clear();
+                _openingRanges.Clear();
+                _removedRows.Clear();
+                _floorSources.Clear();
+                _registeredSource = null;
+                _floorSourcesCleared = true;
+                _baseSourceWasLayered = false;
+                _baseSource = new DoorWindowScheduleReadResult { SourceDxfName = "门窗表", Adapter = "未添加来源" };
+                _search.Clear();
+                _filterType.SelectedIndex = 0;
+                LoadSource(_baseSource);
+                _status.Text = "门窗表已清空。可拾取门窗表、新建门窗或重新加载楼层登记。";
+            }
+            catch (Exception error) { _status.Text = "清空门窗表失败：" + error.Message; }
+        }
+
         private void SavePreferences(bool notify)
         {
-            try { CommitGridEdits(); if (_baseSource?.SourceDxfName == "CAD 楼层登记门窗表") _baseSource.CadRegistrationVersion = BatchPdfPublisher.Features.BuildingModel.Services.CadRegisteredDoorWindowSchedule.SaveSills(_baseSource.Diagnostic, _baseSource.CadRegistrationVersion, _rows, _baseSource.CadRegistrationLabels); _store.SaveForActiveProject(_rows, ParseDrawingScale()); SaveSession(); if (notify) MessageBox.Show(this, "门窗类型、分格、开启、安装缝和出图比例已保存到当前项目。", Title, MessageBoxButton.OK, MessageBoxImage.Information); }
+            try
+            {
+                CommitGridEdits();
+                if (_manualRows.Count > 0) DoorWindowElevationStore.SaveManualRows(_manualRowsPath, _manualRows);
+                var imported = _rows.Where(row => !_manualRows.Contains(row)).ToList();
+                if (_registeredSource != null && _floorSources.Any(IsRegisteredSource))
+                    _registeredSource.CadRegistrationVersion = BatchPdfPublisher.Features.BuildingModel.Services.CadRegisteredDoorWindowSchedule.SaveSills(
+                        _registeredSource.Diagnostic, _registeredSource.CadRegistrationVersion, imported, _registeredSource.CadRegistrationLabels);
+                _store.SaveForActiveProject(imported, ParseDrawingScale());
+                SaveSession();
+                if (notify) MessageBox.Show(this, "门窗类型、分格、开启、安装缝和出图比例已保存到当前项目。", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
             catch (Exception exception) { if (notify) MessageBox.Show(this, "保存失败：" + exception.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning); }
         }
 
         private void SaveSession()
         {
-            var baseItems = _baseSource != null && _baseSource.Items != null && _baseSource.Items.Count > 0
-                ? _baseSource.Items
-                : _rows.ToList();
+            var baseItems = _baseSource?.Items ?? new List<DoorWindowScheduleItem>();
             _store.SaveSession(_showFloorStatistics, _baseSource == null ? null : _baseSource.SourceHandle,
                 baseItems.Select(CloneScheduleItem),
                 _floorSources.Select(x => new DoorWindowFloorSourcePreference
@@ -504,10 +618,11 @@ namespace BatchPdfPublisher.Views
                     SourceColumnName = x.SourceColumnName,
                     SourceLabel = x.SourceLabel,
                     CadRegistrationStoreyId = x.CadRegistrationStoreyId,
+                    CadRegistrationFloorNames = x.CadRegistrationFloorNames,
                     CadRegistrationNameOverride = x.CadRegistrationStoreyId != null && !SameFloor(x.FloorName, x.SourceColumnName) ? x.FloorName : null,
                     CadRegistrationCountOverride = x.CadRegistrationStoreyId != null && x.FloorCount != x.CadRegistrationFloorCount ? (int?)x.FloorCount : null,
                     Items = x.Items.Select(CloneScheduleItem).ToList()
-                }), _floorSourcesCleared, _baseSourceWasLayered);
+                }), _floorSourcesCleared, _baseSourceWasLayered, _removedRows);
         }
 
         private bool RestoreSavedSession()
@@ -516,6 +631,8 @@ namespace BatchPdfPublisher.Views
             if (session == null) return false;
             try
             {
+                _removedRows.UnionWith(session.RemovedRows ?? Enumerable.Empty<string>());
+                _floorSourcesCleared = session.FloorSourcesCleared;
                 DoorWindowScheduleReadResult baseSource;
                 if (!TryReadSourceByHandle(session.BaseSourceHandle, out baseSource) && session.BaseItems?.Count > 0)
                 {
@@ -559,16 +676,22 @@ namespace BatchPdfPublisher.Views
                             : new FloorScheduleSource { SourceHandle = source.SourceHandle, SourceColumnName = source.SourceColumnName,
                                 SourceLabel = source.SourceLabel ?? (fromRegistration ? "楼层登记" : "CAD 门窗表"),
                                 CadRegistrationStoreyId = source.CadRegistrationStoreyId,
+                                CadRegistrationFloorNames = source.CadRegistrationFloorNames,
                                 CadRegistrationFloorCount = source.CadRegistrationCountOverride == null ? source.FloorCount : 0,
                                 Items = (source.Items ?? new List<DoorWindowScheduleItem>()).Select(CloneScheduleItem).ToList() };
                         if (floor.Items.Count == 0) continue;
+                        foreach (var item in floor.Items)
+                            item.ElevationType = DoorWindowElevationSuggestionService.ResolveSavedType(item, null);
                         floor.FloorName = source.FloorName;
                         floor.FloorCount = Math.Max(1, source.FloorCount);
                         restored.Add(floor);
                     }
                     if (restored.Count > 0)
                     {
-                        _baseSource = registration ?? baseSource ?? _baseSource;
+                        var manual = restored.Where(floor => !IsRegisteredSource(floor)).ToList();
+                        restored.RemoveAll(floor => IsRegisteredSource(floor) && manual.Any(other => FloorsOverlap(other, floor)));
+                        _baseSource = baseSource ?? _baseSource;
+                        _registeredSource = registration;
                         _baseSourceWasLayered = _baseSource.HasFloorStatistics || session.BaseSourceWasLayered;
                         _floorSources.Clear(); _floorSources.AddRange(restored);
                         _showFloorStatistics = session.FloorStatistics;
@@ -602,18 +725,13 @@ namespace BatchPdfPublisher.Views
             || (string.IsNullOrEmpty(floor.SourceLabel) && string.IsNullOrEmpty(floor.SourceHandle)
                 && floor.Items?.Any(item => !string.IsNullOrWhiteSpace(item.CadRegistrationCode)) == true);
 
-        private bool LoadRegisteredFloors()
+        private bool LoadRegisteredFloors(bool returningFromWorkspace = false)
         {
             try
             {
                 var source = BatchPdfPublisher.Features.BuildingModel.Services.CadRegisteredDoorWindowSchedule.Load();
                 if (source == null) return false;
-                var sameRegistry = _baseSource?.SourceDxfName == "CAD 楼层登记门窗表"
-                    && string.Equals(_baseSource.Diagnostic, source.Diagnostic, StringComparison.OrdinalIgnoreCase);
-                if (!LoadFloorStatisticsSource(source, retainRegisteredSettings: sameRegistry))
-                { _floorSourcesCleared = _baseSourceWasLayered = false; _baseSource = source; LoadSource(source); }
-                if (!source.UsedCadRegistrationReference)
-                    _status.Text = "已加载 CAD 楼层登记，共 " + _floorSources.Count + " 个来源。共用登记的标准层合并显示。";
+                MergeRegisteredSources(source, returningFromWorkspace);
                 return true;
             }
             catch (Exception ex)
@@ -656,7 +774,8 @@ namespace BatchPdfPublisher.Views
                 DoorWindowScheduleReadResult result;
                 using (_document.LockDocument()) using (var transaction = _document.Database.TransactionManager.StartTransaction())
                     result = TianzhengDoorWindowService.Read(transaction.GetObject(id, OpenMode.ForRead, false));
-                _baseSource = result; _floorSources.Clear();
+                _baseSource = result; _floorSources.Clear(); _removedRows.Clear();
+                _registeredSource = null;
                 _floorSourcesCleared = _baseSourceWasLayered = false;
                 if (!LoadFloorStatisticsSource(result))
                 {
@@ -687,7 +806,8 @@ namespace BatchPdfPublisher.Views
             try
             {
                 var result = Services.CsvDoorWindowImportService.Read(dialog.FileName);
-                _baseSource = result; _floorSources.Clear();
+                _baseSource = result; _floorSources.Clear(); _removedRows.Clear();
+                _registeredSource = null;
                 _floorSourcesCleared = _baseSourceWasLayered = false;
                 _showFloorStatistics = false;
                 LoadSource(result);
@@ -789,7 +909,7 @@ namespace BatchPdfPublisher.Views
                 while (true)
                 {
                     var preview = new DoorWindowLayoutPreviewForm(ready, scale, frame, saved.IncludeSchedule,
-                        saved.IncludeScheduleNotes, title, scheduleRows, rangeStatus);
+                        saved.IncludeScheduleNotes, title, scheduleRows, rangeStatus, _document);
                     var insert = BppDialog.Show(preview, this) == true;
                     if (!insert && !preview.RangeRequested) return;
                     ready = preview.OrderedItems.ToList();
@@ -846,8 +966,9 @@ namespace BatchPdfPublisher.Views
 
         private int ParseDrawingScale()
         {
-            var text = (_drawingScale.Text ?? string.Empty).Trim().Replace('：', ':'); var colon = text.LastIndexOf(':'); if (colon >= 0) text = text.Substring(colon + 1);
-            int value; if (!int.TryParse(text, out value) || value <= 0 || value > 10000) throw new InvalidOperationException("出图比例应填写为 1:50 或正整数。"); return value;
+            if (!DoorWindowOpeningDialog.TryDrawingScale(_drawingScale.Text, out var value))
+                throw new InvalidOperationException("出图比例应填写为 1:50 或正整数。");
+            return value;
         }
 
         private List<DoorWindowScheduleItem> PrepareOutputRows(IEnumerable<DoorWindowScheduleItem> rows)
@@ -1000,6 +1121,8 @@ namespace BatchPdfPublisher.Views
         private static void NormalizeActualSizes(DoorWindowScheduleItem item)
         {
             if (item == null || item.DivisionPreset != "自定义") return;
+            if (DoorWindowElevationGeometryBuilder.UsesSashWidthPriority(item)
+                && DoorWindowElevationSuggestionService.ApplySashDivision(item, item)) return;
             var layout = DoorWindowElevationGeometryBuilder.ParseCellLayout(item.CustomCellLayout);
             if (layout.Count > 0)
             {

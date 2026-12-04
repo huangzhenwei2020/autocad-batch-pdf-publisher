@@ -45,6 +45,7 @@ namespace BatchPdfPublisher.Views
     {
         private readonly List<BuildingModelBatchRow> _rows;
         private readonly List<FrameDefinition> _frames;
+        private readonly FrameProjectTitlePanel _projectInfo;
         private ICollectionView _filteredRows;
         private string _filter = "全部";
         private bool _ready;
@@ -57,13 +58,21 @@ namespace BatchPdfPublisher.Views
         public BuildingFrameMode FrameMode => ProjectFrameRadio.IsChecked == true ? BuildingFrameMode.Project
             : NoFrameRadio.IsChecked == true ? BuildingFrameMode.None : BuildingFrameMode.BuiltIn;
         public FrameDefinition SelectedFrame => FrameMode == BuildingFrameMode.Project ? _selectedFrame : null;
+        internal FrameProjectTitle ProjectTitle { get; private set; }
 
         public BuildingModelBatchWindow(string projectName, StudioViewSource source,
             IEnumerable<FrameDefinition> frames, Func<StudioViewSource> reloadEntries = null)
+            : this(projectName, source, frames, reloadEntries, null) { }
+
+        internal BuildingModelBatchWindow(string projectName, StudioViewSource source,
+            IEnumerable<FrameDefinition> frames, Func<StudioViewSource> reloadEntries,
+            Autodesk.AutoCAD.ApplicationServices.Document document)
         {
             _reloadEntries=reloadEntries;
             _projectName=projectName;
             InitializeComponent();
+            _projectInfo = new FrameProjectTitlePanel(document);
+            FrameProjectInfoHost.Content = _projectInfo;
             SetSourceLabel(source);
             _frames = (frames ?? Enumerable.Empty<FrameDefinition>())
                 .Where(frame => frame != null && !string.IsNullOrWhiteSpace(frame.BlockName)).ToList();
@@ -230,6 +239,7 @@ namespace BatchPdfPublisher.Views
         private void UpdateFramePanel()
         {
             var project = FrameMode == BuildingFrameMode.Project;
+            _projectInfo.SetFrame(SelectedFrame);
             FrameSelectButton.IsEnabled = project && _selectedFrame != null;
             FrameNameText.Text = project ? (_selectedFrame?.SelectionName ?? "请先登记图框")
                 : FrameMode == BuildingFrameMode.BuiltIn ? "使用视图自带图框" : "仅落视图内容";
@@ -291,6 +301,16 @@ namespace BatchPdfPublisher.Views
             {
                 MessageBox.Show(this, "“" + mismatch.Name + "”的纸张规格与所选项目图框不一致。请更换图框，或取消勾选后重试。",
                     "图框规格不匹配", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            try
+            {
+                ProjectTitle = _projectInfo.Capture();
+                _projectInfo.RememberScope();
+            }
+            catch (Exception error)
+            {
+                FrameHintText.Text = error.Message;
                 return;
             }
             SelectedEntries = selected.Select(row => row.Entry).ToList();

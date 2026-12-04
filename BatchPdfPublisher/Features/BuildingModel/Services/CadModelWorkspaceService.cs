@@ -30,6 +30,9 @@ namespace BatchPdfPublisher.Features.BuildingModel.Services
             if(entry._window.WindowState==WindowState.Minimized)entry._window.WindowState=WindowState.Normal;
             entry._window.Activate();entry.UpdateContext();return true;
         }
+        internal static CadFloorRegistrationWindow FindWindow(Document document) =>
+            Windows.TryGetValue(document, out var entry) ? entry._window : null;
+
         internal static void Show(Document document,CadFloorRegistrationWindow window)
         {
             if(Activate(document))return;

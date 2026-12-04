@@ -105,6 +105,7 @@ namespace BatchPdfPublisher.Services
         /// <summary>排版参数（纸面毫米，插入时按出图比例换算）。</summary>
         public sealed class DoorWindowLayoutOptions
         {
+            internal FrameProjectTitle ProjectTitle;
             public double LeftMargin = 40d;
             public double RightMargin = 80d;
             public double TopMargin = 20d;
@@ -304,6 +305,80 @@ namespace BatchPdfPublisher.Services
             return best;
         }
 
+        internal sealed class OpeningRange
+        {
+            internal OpeningRange(ObjectId space, Point3d origin, double width, double height)
+            { Space = space; Origin = origin; Width = width; Height = height; }
+            internal ObjectId Space { get; }
+            internal Point3d Origin { get; }
+            internal double Width { get; }
+            internal double Height { get; }
+            internal bool Matches(double width, double height) => Math.Abs(Width - width) < .001 && Math.Abs(Height - height) < .001;
+        }
+
+        internal static OpeningRange PickOpeningRange(Document document)
+        {
+            var database = document.Database;
+            var space = database.CurrentSpaceId;
+            var editor = document.Editor;
+            var ucs = editor.CurrentUserCoordinateSystem;
+            var axes = ucs.CoordinateSystem3d;
+            if (!axes.Xaxis.IsCodirectionalTo(Vector3d.XAxis) || !axes.Yaxis.IsCodirectionalTo(Vector3d.YAxis))
+                throw new InvalidOperationException("原位生成沿图纸水平和竖直方向绘制。请切换到世界坐标系后再框选。");
+            var first = editor.GetPoint("\n指定门窗洞口的第一个角点: ");
+            if (first.Status != PromptStatus.OK) return null;
+            var second = editor.GetCorner(new PromptCornerOptions("\n指定门窗洞口的对角点: ", first.Value));
+            if (second.Status != PromptStatus.OK) return null;
+            if (database.CurrentSpaceId != space || editor.CurrentUserCoordinateSystem != ucs)
+                throw new InvalidOperationException("框选期间图纸空间或坐标系已变化，请重新框选。");
+            var width = Math.Abs(second.Value.X - first.Value.X);
+            var height = Math.Abs(second.Value.Y - first.Value.Y);
+            if (!(width > 0) || !(height > 0) || double.IsInfinity(width) || double.IsInfinity(height))
+                throw new InvalidOperationException("洞口需要有效的宽度和高度，请重新框选。");
+            var lowerLeft = new Point3d(Math.Min(first.Value.X, second.Value.X), Math.Min(first.Value.Y, second.Value.Y), first.Value.Z);
+            return new OpeningRange(space, lowerLeft.TransformBy(ucs), width, height);
+        }
+
+        internal static bool InsertSingle(Document document, DoorWindowScheduleItem item, int scale,
+            OpeningRange opening, bool useTianzhengTitle)
+        {
+            var database = document.Database;
+            var spaceId = database.CurrentSpaceId;
+            Point3d origin;
+            if (opening == null)
+            {
+                var editor = document.Editor;
+                var point = editor.GetPoint("\n指定门窗洞口左下角插入点: ");
+                if (point.Status != PromptStatus.OK) return false;
+                origin = point.Value.TransformBy(editor.CurrentUserCoordinateSystem);
+            }
+            else
+            {
+                if (opening.Space != spaceId)
+                    throw new InvalidOperationException("当前空间与框选时不同，请切回原空间或重新框选。");
+                origin = opening.Origin;
+            }
+            if (database.CurrentSpaceId != spaceId)
+                throw new InvalidOperationException("图纸空间已变化，请重新放置。");
+            var timing = System.Diagnostics.Stopwatch.StartNew();
+            var elevation = CreatePlacement(item, scale);
+            var preparation = timing.ElapsedMilliseconds;
+            using (var transaction = database.TransactionManager.StartTransaction())
+            {
+                DoorWindowElevationMetadataService.EnsureRegistered(database, transaction);
+                var profile = DraftingStandardService.LoadProfile();
+                var resources = DraftingStandardService.EnsureAll(database, transaction, profile, true);
+                var dimensionStyle = DraftingStandardService.EnsureDimensionStyleForScale(database, transaction, scale, profile, resources, true);
+                var space = (BlockTableRecord)transaction.GetObject(spaceId, OpenMode.ForWrite);
+                InsertElevation(elevation, origin, scale, space, transaction, resources, dimensionStyle,
+                    EnsureDoorWindowLayers(database, transaction), useTianzhengTitle: useTianzhengTitle);
+                transaction.Commit();
+            }
+            if (timing.ElapsedMilliseconds >= 150)
+                LogInsertionTiming(document, 1, false, preparation, timing.ElapsedMilliseconds);
+            return true;
+        }
+
         public static int Insert(Document document, IList<DoorWindowScheduleItem> source, int drawingScale, FrameDefinition frame, Action<int, int, string> progress = null, DoorWindowLayoutOptions layoutOptions = null)
         {
             if (document == null) throw new ArgumentNullException("document");
@@ -344,6 +419,7 @@ namespace BatchPdfPublisher.Services
             var frameDefinitionId = FrameTemplateStore.EnsureAvailable(document, frame);
             var framePoint = document.Editor.GetPoint("\n指定第一张门窗立面图框左下角插入点: ");
             if (framePoint.Status != PromptStatus.OK) return 0;
+            layoutOptions?.ProjectTitle?.VerifyCurrent();
             var pagedTiming = System.Diagnostics.Stopwatch.StartNew();
             long pagedPreparationMilliseconds;
             var pageCount = 0;
@@ -704,6 +780,7 @@ namespace BatchPdfPublisher.Services
             if (frame == null || string.IsNullOrWhiteSpace(frame.BlockName)) throw new InvalidOperationException("请选择有效的登记图框。");
             var useTianzhengTitle = layoutOptions == null || layoutOptions.UseTianzhengTitle;
             var frameRecord = (BlockTableRecord)transaction.GetObject(frameDefinitionId, OpenMode.ForRead);
+            layoutOptions?.ProjectTitle?.VerifyAttributes(frameRecord, transaction);
             Point3d definitionMin; double definitionWidth, definitionHeight;
             GetDefinitionBounds(frameRecord, transaction, out definitionMin, out definitionWidth, out definitionHeight);
             var paper = PaperSizeCatalog.GetSize(frame.PaperSize, frame.Extension, string.IsNullOrWhiteSpace(frame.PaperOrientation) ? "横向" : frame.PaperOrientation);
@@ -715,7 +792,8 @@ namespace BatchPdfPublisher.Services
             for (var pageIndex = 0; pageIndex < plan.PageCount; pageIndex++)
             {
                 var pageOrigin = new Point3d(origin.X + pageIndex * (pageWidth + pageGap), origin.Y, origin.Z);
-                AddFrameReference(space, transaction, frameRecord, frameDefinitionId, frame, pageOrigin, definitionMin, frameFactor, scale, pageIndex + 1, resources.FrameLayerId);
+                AddFrameReference(space, transaction, frameRecord, frameDefinitionId, frame, pageOrigin, definitionMin, frameFactor, scale,
+                    pageIndex + 1, resources.FrameLayerId, layoutOptions?.ProjectTitle);
                 FramePaperSizeLabel.Append(space, transaction, FramePaperSizeLabel.Format(frame.PaperSize, frame.Extension),
                     pageOrigin, definitionWidth * frameFactor, definitionHeight * frameFactor);
                 foreach (var slot in plan.Slots.Where(x => x.Page == pageIndex))
@@ -757,7 +835,7 @@ namespace BatchPdfPublisher.Services
             }
         }
 
-        private static void AddFrameReference(BlockTableRecord space, Transaction transaction, BlockTableRecord definition, ObjectId definitionId, FrameDefinition frame, Point3d pageOrigin, Point3d definitionMin, double factor, int scale, int pageNumber, ObjectId layer)
+        private static void AddFrameReference(BlockTableRecord space, Transaction transaction, BlockTableRecord definition, ObjectId definitionId, FrameDefinition frame, Point3d pageOrigin, Point3d definitionMin, double factor, int scale, int pageNumber, ObjectId layer, FrameProjectTitle projectTitle)
         {
             var position = new Point3d(pageOrigin.X - definitionMin.X * factor, pageOrigin.Y - definitionMin.Y * factor, pageOrigin.Z - definitionMin.Z * factor);
             var reference = new BlockReference(position, definitionId) { ScaleFactors = new Scale3d(factor), LayerId = layer };
@@ -772,9 +850,11 @@ namespace BatchPdfPublisher.Services
                 else if (TagMatches(tag, frame.SheetNameAttributeTag, "图纸名称", "图名")) value = "门窗立面图（" + pageNumber + "）";
                 else if (TagMatches(tag, frame.SheetNumberAttributeTag, "图号")) value = "MCLM-" + pageNumber.ToString("00", CultureInfo.InvariantCulture);
                 else if (TagMatches(tag, frame.BuildingAttributeTag, "子项目名称")) value = string.IsNullOrWhiteSpace(frame.DefaultBuilding) ? value : frame.DefaultBuilding;
-                attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
+                if (projectTitle?.Apply(attribute, tag) != true)
+                    attribute.TextString = string.IsNullOrWhiteSpace(value) || value.StartsWith("<", StringComparison.Ordinal) ? tag : value;
                 reference.AttributeCollection.AppendAttribute(attribute); transaction.AddNewlyCreatedDBObject(attribute, true);
             }
+            projectTitle?.Write(reference, transaction);
         }
 
         private static bool TagMatches(string tag, string configured, params string[] aliases)

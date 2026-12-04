@@ -66,6 +66,7 @@ namespace BatchPdfPublisher.BuildingModel
         public BuildingSubproject Building { get; set; }
         public string FloorId { get; set; }
         public string FloorName { get; set; }
+        public string EndFloorId { get; set; }
         public string Identity => Key(ProjectDrawingSource.Floor) ?? Key(ProjectDrawingSource.Building)
             ?? Key(ProjectDrawingSource.Subproject) ?? "";
 
@@ -77,7 +78,8 @@ namespace BatchPdfPublisher.BuildingModel
                 case ProjectDrawingSource.Building: return Building == null ? null : "b/" + Building.Id;
                 case ProjectDrawingSource.Floor:
                     return FloorId == null || Building == null ? null :
-                        "f/" + Building.Id + "/" + (Building.ModelId ?? "") + "/" + FloorId;
+                        "f/" + Building.Id + "/" + (Building.ModelId ?? "") + "/" + FloorId
+                        + (EndFloorId == null ? "" : "/to/" + EndFloorId);
                 default: return null;
             }
         }
@@ -104,6 +106,53 @@ namespace BatchPdfPublisher.BuildingModel
 
     public static partial class BuildingModelCatalog
     {
+        public static List<ProjectDrawingScope> BuildDrawingScopes(ProjectDrawingWorkspace workspace,
+            Func<BuildingSubproject, IReadOnlyList<StoreyModel>> loadFloors)
+        {
+            var entries = new List<ProjectDrawingScope> { new ProjectDrawingScope { Caption = "工程总图" } };
+            foreach (var group in workspace.Groups)
+            {
+                entries.Add(new ProjectDrawingScope { Caption = group.Name, Group = group });
+                foreach (var building in workspace.Buildings.Where(item => SameId(item.GroupId, group.Id)))
+                {
+                    var caption = group.Name + " / " + building.DisplayName;
+                    entries.Add(new ProjectDrawingScope { Caption = caption, Group = group, Building = building });
+                    entries.AddRange(loadFloors(building).Select(floor => new ProjectDrawingScope
+                    {
+                        Caption = caption + " / " + floor.Name, Group = group, Building = building,
+                        FloorId = floor.Id, FloorName = floor.Name
+                    }));
+                }
+            }
+            return entries;
+        }
+
+        public static Dictionary<string, string> ReadDrawingFrameMappings(string folder, string key)
+        {
+            var index = Read(folder);
+            return index.DrawingFrameMappings != null && index.DrawingFrameMappings.TryGetValue(key, out var mapping)
+                ? new Dictionary<string, string>(mapping, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public static void SaveDrawingFrameMappings(string folder, string key, int revision,
+            IDictionary<string, string> original, IDictionary<string, string> mapping)
+        {
+            Update(folder, index =>
+            {
+                if (index.SubprojectRevision != revision)
+                    throw new System.IO.IOException("项目资料已修改，请重新打开插框设置。");
+                if (index.DrawingFrameMappings == null)
+                    index.DrawingFrameMappings = new Dictionary<string, Dictionary<string, string>>();
+                index.DrawingFrameMappings.TryGetValue(key, out var current);
+                if ((current?.Count ?? 0) != original.Count || original.Any(pair =>
+                    !current.TryGetValue(pair.Key, out var tag) || tag != pair.Value))
+                    throw new System.IO.IOException("图框属性对应已修改，请重新打开插框设置。");
+                if (mapping.Count == 0) index.DrawingFrameMappings.Remove(key);
+                else index.DrawingFrameMappings[key] = new Dictionary<string, string>(mapping);
+            });
+        }
+
         public static ProjectDrawingWorkspace ReadProjectWorkspace(string folder)
         {
             var index = Read(folder);
