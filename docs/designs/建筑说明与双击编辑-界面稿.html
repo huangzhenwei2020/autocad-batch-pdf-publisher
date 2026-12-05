@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>万落建筑工具 · 建筑说明与双击编辑界面稿</title>
+<style>
+  :root{color-scheme:dark;--canvas:#0e1923;--panel:#14232f;--raised:#1a2d3c;--border:#2d4558;--ink:#e8f0f7;--muted:#a3b5c4;--blue:#1397ff;--focus:#72c2ff;--ok:#96d9b5;--warn:#f0c889}
+  *{box-sizing:border-box} body{margin:0;background:#09131c;color:var(--ink);font:14px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+  main{max-width:1248px;margin:auto;padding:20px 24px} h1,h2,h3,p{margin:0} h1{font-size:19px} h2{font-size:16px} h3{font-size:14px}
+  button,input,textarea,select{font:inherit;color:inherit} button,input:not([type=checkbox]),select{min-height:36px;border:1px solid var(--border);border-radius:5px;background:var(--raised);padding:0 11px}
+  button{cursor:pointer;white-space:nowrap} button:hover{border-color:var(--focus)} :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+  button[aria-current=true]{border-color:var(--blue);background:#203f55;color:#e5f4ff} button.primary{background:var(--blue);color:#081e2e;border-color:var(--blue);font-weight:700}
+  input[type=checkbox]{accent-color:var(--blue);width:16px;height:16px;margin:0} input:not([type=checkbox]),select,textarea{min-width:0;width:100%} select{padding-right:8px}
+  textarea,[contenteditable]{border:1px solid var(--border);border-radius:5px;background:var(--canvas);padding:12px;resize:vertical;min-height:120px}
+  button:disabled{opacity:.45;cursor:default} small,.muted{color:var(--muted)} .ok{color:var(--ok)} .warn{color:var(--warn)} [hidden]{display:none!important}
+  .intro,.bar,.title,.section-head,.foot{display:flex;align-items:center;justify-content:space-between;gap:10px}.intro{margin-bottom:12px}.bar{justify-content:flex-start;flex-wrap:wrap}
+  .shell,.editor{background:var(--canvas);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-top:14px}
+  .title{padding:12px 16px;border-bottom:1px solid var(--border);min-height:52px}.title .muted{font-size:13px}
+  .context{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border)}
+  .context .tag{color:var(--muted);margin-right:7px}.steps{padding:12px 16px 0;display:flex;gap:0}.steps button{flex:1;border-radius:0}.steps button+button{margin-left:-1px}.steps button:first-child{border-radius:5px 0 0 5px}.steps button:last-child{border-radius:0 5px 5px 0}
+  .stage{display:grid;gap:12px;min-height:438px;padding:12px 16px 16px}.setup{grid-template-columns:minmax(240px,1fr) minmax(430px,1.7fr)}.body{grid-template-columns:214px minmax(270px,1fr) 280px}.output{grid-template-columns:146px minmax(266px,1fr) 300px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:6px;min-width:0;padding:12px}.section-head{margin-bottom:12px;flex-wrap:wrap}.stack{display:grid;gap:10px}
+  .field{display:grid;gap:5px;min-width:0}.field>span{color:var(--muted);font-size:12px}.row{display:flex;align-items:center;gap:8px}.row>*{min-width:0}.grow{flex:1}
+  .source-grid{display:grid;grid-template-columns:96px minmax(0,1fr) 110px;gap:8px;align-items:center;font-size:13px}.source-grid .muted{font-size:12px}
+  .list{display:grid;gap:6px}.list button{text-align:left;white-space:normal}.list button[aria-current=true]{box-shadow:inset 3px 0 var(--blue)}
+  .note{padding:9px 10px;border-radius:5px;background:var(--raised);font-size:13px}.checks{display:flex;align-items:center;gap:7px;min-height:36px}
+  .with-icon{display:flex;align-items:center;gap:8px}.with-icon::before{width:17px;height:17px;flex:0 0 17px;content:"";background:center / contain no-repeat var(--section-icon)}
+  /* Embedded from StandaloneWorkbench/Resources/Icons. See LUCIDE-LICENSE there. */
+  [data-icon=document]{--section-icon:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM5Y2NmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4NCiAgPHBhdGggZD0iTTYgMjJhMiAyIDAgMCAxLTItMlY0YTIgMiAwIDAgMSAyLTJoOGEyLjQgMi40IDAgMCAxIDEuNzA0LjcwNmwzLjU4OCAzLjU4OEEyLjQgMi40IDAgMCAxIDIwIDh2MTJhMiAyIDAgMCAxLTIgMnoiIC8+DQogIDxwYXRoIGQ9Ik0xNCAydjVhMSAxIDAgMCAwIDEgMWg1IiAvPg0KICA8cGF0aCBkPSJNOSAxNWg2IiAvPg0KICA8cGF0aCBkPSJNMTIgMTh2LTYiIC8+DQo8L3N2Zz4=")}
+  [data-icon=table]{--section-icon:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM5Y2NmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4NCiAgPHJlY3Qgd2lkdGg9IjE4IiBoZWlnaHQ9IjE4IiB4PSIzIiB5PSIzIiByeD0iMiIgLz4NCiAgPHBhdGggZD0iTTMgOWgxOCIgLz4NCiAgPHBhdGggZD0iTTMgMTVoMTgiIC8+DQogIDxwYXRoIGQ9Ik05IDN2MTgiIC8+DQogIDxwYXRoIGQ9Ik0xNSAzdjE4IiAvPg0KPC9zdmc+")}
+  [data-icon=legend]{--section-icon:url("data:image/svg+xml;base64,PHN2Zw0KICB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciDQogIHdpZHRoPSIyNCINCiAgaGVpZ2h0PSIyNCINCiAgdmlld0JveD0iMCAwIDI0IDI0Ig0KICBmaWxsPSJub25lIg0KICBzdHJva2U9IiM5Y2NmZmYiDQogIHN0cm9rZS13aWR0aD0iMiINCiAgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIg0KICBzdHJva2UtbGluZWpvaW49InJvdW5kIg0KPg0KICA8Y2lyY2xlIGN4PSIxMiIgY3k9IjQuNSIgcj0iMi41IiAvPg0KICA8cGF0aCBkPSJtMTAuMiA2LjMtMy45IDMuOSIgLz4NCiAgPGNpcmNsZSBjeD0iNC41IiBjeT0iMTIiIHI9IjIuNSIgLz4NCiAgPHBhdGggZD0iTTcgMTJoMTAiIC8+DQogIDxjaXJjbGUgY3g9IjE5LjUiIGN5PSIxMiIgcj0iMi41IiAvPg0KICA8cGF0aCBkPSJtMTMuOCAxNy43IDMuOS0zLjkiIC8+DQogIDxjaXJjbGUgY3g9IjEyIiBjeT0iMTkuNSIgcj0iMi41IiAvPg0KPC9zdmc+DQo=")}
+  .chapter-list{max-height:420px;overflow:auto;padding:1px 3px 1px 1px}.basis-list{display:grid;gap:4px;margin-top:4px}.basis-list .checks{background:var(--raised);padding:0 8px;border-radius:4px}
+  .attachment-table{width:100%;border-collapse:collapse;font-size:13px}.attachment-table th,.attachment-table td{padding:7px;border:1px solid var(--border);text-align:left}.attachment-table th{background:var(--raised)}
+  .foot{padding:10px 16px;border-top:1px solid var(--border);background:var(--panel)} .foot .bar{justify-content:flex-end}.page-controls{display:grid;gap:8px}.page-controls button{min-height:46px}
+  .print{background:#243340;display:grid;place-items:center;min-height:370px;padding:12px}.sheet{background:#fafbfc;color:#152632;width:min(100%,490px);aspect-ratio:1.414;padding:13px;display:grid;grid-template-rows:1fr auto;font-family:SimSun,serif}
+  .sheet-inner{border:1px solid #364653;padding:12px;min-height:0;overflow:auto}.sheet h3{font-size:15px;margin-bottom:12px}.sheet p{font-size:11px;line-height:1.65;white-space:pre-wrap}.sheet table{border-collapse:collapse;width:100%;margin-top:10px;font-size:10px}.sheet td{border:1px solid #87909a;padding:4px}.sheet-bottom{border:1px solid #364653;border-top:0;font-size:10px;padding:6px;display:flex;justify-content:space-between;gap:10px}
+  #paperFlow p{font:inherit;margin:3px 0;break-inside:avoid} #paperFlow table{margin:5px 0;break-inside:avoid;font:inherit} #paperFlow th{background:#e7edf1;border:1px solid #87909a;padding:3px;text-align:left}
+  #templateDialog{width:min(1040px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto} .template-top{display:grid;grid-template-columns:minmax(170px,240px) minmax(200px,1fr);align-items:end;gap:12px}
+  #templateText{width:100%;min-height:230px;height:44vh;line-height:1.7;resize:vertical}.token-group .bar{margin-top:5px}.token-group button{white-space:normal;text-align:left}
+  .cad{min-height:556px;margin-top:14px;border:1px solid var(--border);border-radius:8px;background:#152733}.cad .title{background:var(--canvas)}
+  .board{display:grid;place-items:center;min-height:485px;padding:16px}.editor{width:min(100%,var(--width));margin:0;box-shadow:0 10px 26px #09131caa}
+  .editor-body{padding:12px 16px}.editor-body textarea{min-height:172px}.editor [contenteditable]{min-height:230px}.editor .foot{flex-wrap:wrap}
+  .symbol{min-width:36px}.attr-label{font-size:13px}.attr-label small{margin-left:7px}.selected-field{border-left:3px solid var(--blue);padding-left:9px}
+  dialog{width:min(540px,calc(100% - 28px));background:var(--panel);color:var(--ink);border:1px solid var(--border);border-radius:8px;padding:0} dialog::backdrop{background:#08131bb8}
+  @media (max-width:1020px){.body{grid-template-columns:194px minmax(230px,1fr) 244px}.output{grid-template-columns:116px minmax(220px,1fr) 260px}.source-grid{grid-template-columns:82px minmax(0,1fr) 86px}}
+  @media (max-width:850px){main{padding:12px}.stage{min-height:0}.setup,.body,.output{grid-template-columns:1fr}.print{min-height:290px}.list{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.foot,.title{flex-wrap:wrap}.body .panel,.output .panel{padding:10px}.page-controls{grid-template-columns:1fr 1fr}}
+</style>
+<main>
+  <div class="intro"><h1>建筑说明与双击编辑</h1><small>交互设计稿 · 示例数据</small></div>
+  <p class="note" style="margin-bottom:12px">建筑说明的当前设计已改用 DWG 逐页入库。<a href="建筑说明-逐页入库与自动填充.html">打开新版说明图库</a></p>
+  <nav class="bar" aria-label="界面样例">
+    <button data-view="spec" aria-current="true">建筑说明</button><button data-view="text">单行文字</button><button data-view="mtext">多行文字</button><button data-view="attribute">属性块</button>
+  </nav>
+  <article id="spec" class="shell">
+    <header class="title"><h2>建筑说明</h2><div class="bar"><button id="advanced">高级编辑</button><button id="oldFile">打开旧说明</button></div></header>
+    <div class="context"><span><span class="tag">当前图纸</span>建筑说明.dwg</span><span><span class="tag">工程</span>青禾社区</span><span><span class="tag">出图范围</span><strong id="scopeLabel">住宅子项目 · 1#楼</strong></span></div>
+    <nav class="steps" aria-label="出图流程"><button data-step="setup" aria-current="true">资料与模板</button><button data-step="body">正文与附表</button><button data-step="output">排版与落图</button></nav>
+    <section class="stage setup" id="setup">
+      <div class="panel">
+        <div class="section-head"><h3>出图范围</h3><button id="manage">项目管理</button></div>
+        <div class="stack">
+          <label class="field"><span>范围</span><select id="scope"><option value="b1">住宅子项目 · 1#楼</option><option value="b2">住宅子项目 · 2#楼</option><option value="all">工程总说明</option><option value="manual">独立说明</option></select></label>
+          <label class="field"><span>模板</span><select id="template"><option value="residential">万落 · 住宅施工图</option><option value="public">万落 · 公共建筑施工图</option><option value="general">万落 · 通用施工图</option></select></label>
+          <div class="note stack"><strong>新建时带入正文和专业附表</strong><span id="templateSummary" class="muted"></span><button id="seeDefaults">查看默认内容</button></div>
+          <button id="fromDwg">从旧 DWG 建立模板</button>
+          <p class="muted">复用旧图中的正文、字段及附表。</p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="section-head"><h3>出图字段</h3><button id="refresh">刷新项目资料</button></div>
+        <div class="source-grid">
+          <strong>字段</strong><strong>本次取值</strong><strong>来源</strong>
+          <label for="projectName">工程名称</label><input id="projectName" value="青禾社区"><span class="muted" id="projectSource">项目管理</span>
+          <label for="owner">建设单位</label><input id="owner" value="青禾建设"><span class="muted" id="ownerSource">项目管理</span>
+          <label for="storeys">地上层数</label><input id="storeys" value="12"><span class="muted" id="storeysSource">1#楼正式模型</span>
+          <label for="height">建筑高度</label><input id="height" value="36.00 m"><span class="muted" id="heightSource">1#楼正式模型</span>
+          <label for="structure">结构形式</label><input id="structure" value="钢筋混凝土剪力墙"><span class="muted">本说明手填</span>
+        </div>
+        <p class="note" style="margin-top:12px">修改取值后，仅随当前说明草稿保存。刷新仍保留本次覆盖。</p>
+      </div>
+    </section>
+    <section class="stage body" id="body" hidden>
+      <aside class="panel"><div class="section-head"><h3>说明章节</h3></div><div class="list chapter-list" id="chapterList"></div></aside>
+      <div class="panel stack" style="align-content:start">
+        <div class="section-head"><h3 id="chapterTitle">项目概况</h3><button id="editTemplate">编辑模板正文</button><label class="checks" id="includeRow"><input type="checkbox" id="include" checked>本次出图包含此章</label></div>
+        <div class="bar"><label class="grow"><select id="variable" aria-label="项目字段"><option>工程名称</option><option>地上层数</option><option>建筑高度</option></select></label><button id="insertField">插入字段</button></div>
+        <textarea id="bodyText" aria-label="正文" rows="9"></textarea>
+        <section id="basisPanel" hidden aria-labelledby="basisHeading">
+          <div class="section-head"><div><h3 id="basisHeading" class="with-icon" data-icon="document">设计依据 · 规范候选</h3><p class="muted">示例工程报审日 2026-12-05 · 实际使用按项目核对</p></div><button id="confirmBasis">确认所选依据</button></div>
+          <div class="basis-list" id="basisList"></div><p id="basisStatus" class="muted" role="status"></p>
+        </section>
+        <p class="muted" id="chapterStatus" role="status">正文按可读字号编辑，纸面效果在排版页查看。</p>
+      </div>
+      <aside class="panel">
+        <div class="section-head"><h3 class="with-icon" data-icon="table">本章附表与图例</h3></div>
+        <div class="stack">
+          <p class="note" id="attachmentName"></p><button id="previewAttachment">查看附表</button>
+          <label class="field" id="waterProfileRow" hidden><span>本工程防水概况</span><textarea id="waterProfile" rows="3" placeholder="填写本工程的设防范围和选定的做法"></textarea></label>
+          <button id="previewCombustion" hidden>查看材料燃烧性能表</button>
+          <button id="previewLegend" class="with-icon" data-icon="legend" hidden>选用无障碍图例</button><p class="muted" id="legendStatus" hidden></p>
+          <button id="nativeTable">选用专业表</button><button id="pickTable">从 CAD 拾取</button><button id="externalTable">从旧 DWG 选取</button>
+        </div>
+      </aside>
+    </section>
+    <section class="stage output" id="output" hidden>
+      <aside class="panel"><div class="section-head"><h3>图纸页</h3></div><div class="page-controls chapter-list" id="pageControls"></div></aside>
+      <div class="panel print" aria-label="纸面排版预览">
+        <div class="sheet"><div class="sheet-inner"><h3>建筑设计说明</h3><p id="paperIntro"></p><div id="paperFlow"></div></div><div class="sheet-bottom"><span id="paperProject"></span><span id="paperNumber">JZ-01</span><span id="paperFormat">A2 · 1:100</span></div></div>
+      </div>
+      <aside class="panel">
+        <div class="section-head"><h3>图框与版式</h3></div>
+        <div class="stack">
+          <label class="field"><span>登记图框</span><select id="frame"><option>A2 横向</option><option>A1 横向</option></select></label>
+          <div class="row"><label class="field grow"><span>纸面字高 mm</span><input id="textHeight" type="number" value="3.5" min="1" step="0.5"></label><label class="field grow"><span>分栏</span><select id="columns"><option>单栏</option><option>双栏</option></select></label></div>
+          <div class="row"><label class="field grow"><span>行距倍数</span><input id="lineGap" type="number" value="1.4" min="1" step="0.1"></label><label class="field grow"><span>字体</span><select id="font"><option>宋体</option><option>黑体</option></select></label></div>
+          <label class="field"><span>文字图层</span><input value="A-NOTE-TEXT" aria-label="文字图层"></label>
+          <label class="field"><span>放置方式</span><select id="placeMode"><option>新放置</option><option>更新已落图</option></select></label>
+        </div>
+      </aside>
+    </section>
+    <footer class="foot"><span class="muted" id="status" role="status">本地草稿 · 尚未保存</span><div class="bar"><button id="save">保存草稿</button><button id="next" class="primary">编辑正文</button></div></footer>
+  </article>
+  <section class="cad" id="editors" hidden>
+    <header class="title"><h2>当前 DWG · 快速编辑</h2><span class="muted" id="editStatus" role="status">选择上方对象类型查看双击后的窗口</span></header>
+    <div class="board">
+      <form class="editor" style="--width:460px" id="text" hidden>
+        <header class="title"><h2>编辑单行文字</h2><span class="muted">A-NOTE-TEXT</span></header>
+        <div class="editor-body stack"><input aria-label="文字内容" value="室内完成面标高 ±0.000"><div class="bar" aria-label="常用符号"><button type="button" class="symbol" data-symbol="±">±</button><button type="button" class="symbol" data-symbol="Ø">Ø</button><button type="button" class="symbol" data-symbol="°">°</button><button type="button" class="symbol" data-symbol="㎡">㎡</button></div></div>
+        <footer class="foot"><button type="button" class="native">CAD 原生编辑</button><div class="bar"><button type="reset">取消</button><button class="primary">确定 · Enter</button></div></footer>
+      </form>
+      <form class="editor" style="--width:820px" id="mtext" hidden>
+        <header class="title"><h2>编辑多行文字</h2><span class="muted">A-NOTE-TEXT</span></header>
+        <div class="editor-body stack"><div class="bar"><button type="button" data-format="bold">加粗</button><button type="button" data-format="italic">斜体</button><button type="button" data-format="insertUnorderedList">项目符号</button><button type="button" id="findText">查找</button></div><div id="richText" contenteditable="true" role="textbox" aria-label="多行正文" aria-multiline="true"><p><strong>建筑设计说明</strong></p><p>本说明适用于住宅子项目 1#楼。</p><p>未注明尺寸以毫米计，标高以米计。</p></div></div>
+        <footer class="foot"><button type="button" class="native">CAD 原生编辑</button><div class="bar"><button type="reset">取消</button><button class="primary">确定 · Ctrl+Enter</button></div></footer>
+      </form>
+      <form class="editor" style="--width:620px" id="attribute" hidden>
+        <header class="title"><h2>编辑图框属性</h2><span class="muted">WL_A2 · 当前块</span></header>
+        <div class="editor-body stack">
+          <label class="field selected-field"><span class="attr-label">图号 <small>SHEET_NO</small></span><input value="JZ-01" aria-label="图号"></label>
+          <label class="field"><span class="attr-label">图名 <small>SHEET_NAME</small></span><input value="建筑设计说明（一）" aria-label="图名"></label>
+          <label class="field"><span class="attr-label">比例 <small>SCALE</small></span><input value="1:100" aria-label="比例"></label>
+          <p class="muted">已定位图号。Tab 或 Enter 切换字段。</p>
+        </div>
+        <footer class="foot"><button type="button" class="native">CAD 原生编辑</button><div class="bar"><button type="reset">取消</button><button class="primary">确定 · Ctrl+Enter</button></div></footer>
+      </form>
+    </div>
+  </section>
+  <dialog id="modal" aria-labelledby="modalTitle"><header class="title"><h2 id="modalTitle"></h2></header><div class="editor-body stack" id="modalBody"></div><footer class="foot"><button id="modalCancel">取消</button><button class="primary" id="modalConfirm">确定</button></footer></dialog>
+  <dialog id="templateDialog" aria-labelledby="templateTitle">
+    <header class="title"><h2 id="templateTitle">编辑模板正文</h2><span class="muted" id="templateCharCount"></span></header>
+    <div class="editor-body stack">
+      <div class="template-top">
+        <label class="field"><span>编辑章节</span><select id="templateChapter"></select></label>
+        <div class="row"><label class="field grow"><span>查找正文</span><input id="templateSearch" placeholder="例如：泛水、窗口、材料"></label><button id="templateFind" style="align-self:end">查找下一处</button></div>
+      </div>
+      <div class="token-group"><small>插入字段、专篇或图表引用</small><div class="bar" id="templateTokens"></div></div>
+      <textarea id="templateText" aria-label="模板正文" spellcheck="false"></textarea>
+      <p class="muted" id="templateFeedback" role="status"></p>
+    </div>
+    <footer class="foot"><button id="resetTemplate">恢复本章内置正文</button><div class="bar"><button id="cancelTemplate">取消</button><button class="primary" id="saveTemplate">保存模板修改</button></div></footer>
+  </dialog>
+</main>
+<script src="建筑说明-内置模板正文.js"></script>
+<script>
+  const byId = id => document.getElementById(id);
+  const steps = ["setup", "body", "output"];
+  const editorIds = ["text", "mtext", "attribute"];
+  const chapters = {
+    basis: {title:"设计依据", icon:"document", attachment:"项目依据资料表", columns:["资料名称","编号／日期"], rows:[["设计任务书","待录入"],["规划条件或审批文件","待录入"],["用地及测绘资料","待录入"]]},
+    overview: {title:"项目概况与技术指标", icon:"table", attachment:"主要技术经济指标表", columns:["指标","项目取值"], rows:[["地上层数","{{地上层数}}层"],["建筑高度","{{建筑高度}}"],["总建筑面积","待项目确认"]]},
+    elevation: {title:"设计标高与总平面", icon:"table", attachment:"楼层标高表", columns:["层名","标高来源"], rows:[["±0.000","待确认绝对标高及高程系统"],["各层设计标高","从本楼栋模型读取或手填"]]},
+    finish: {title:"装修材料与构造", icon:"table", attachment:"装修与构造做法表", columns:["部位","做法及图号"], rows:[["楼地面","待项目确认"],["墙面","待项目确认"],["顶棚","待项目确认"]]},
+    openings: {title:"门窗、幕墙及专项接口", icon:"table", attachment:"门窗表引用", columns:["取值方式","内容"], rows:[["项目门窗表","待选对应楼栋"],["CAD 表格","可从当前图拾取"]]},
+    water: {title:"防水设计专篇", icon:"table", optional:true, attachment:"防水做法表", columns:["设防部位","设计工作年限","材料层次／节点"],
+      rows:[["屋面及室外平台","按项目确认","雨水口、泛水、收头"],["地下室底板、顶板及侧墙","按结构设计工作年限核对","结构接缝、后浇带、穿墙管"],["室内涉水房间","按项目确认","地漏、管根、门槛"],["外墙及外门窗","按项目确认","窗台、外墙接缝、穿墙构造"]]},
+    access: {title:"无障碍设计专篇", icon:"legend", optional:true, attachment:"无障碍设施表", columns:["设施","位置及图号","核对内容"],
+      rows:[["无障碍入口","待项目确认","净宽、门槛、坡道衔接"],["无障碍通道","待项目确认","连续流线、转向空间"],["无障碍电梯","待项目确认","位置、候梯空间、标识"],["无障碍卫生间","待项目确认","门、洁具、抓杆及呼叫"],["无障碍车位","待项目确认","车位与通道衔接"]]},
+    fire: {title:"建筑防火及安全防护", icon:"table", attachment:"防火分区及疏散表", columns:["核对项","项目值"], rows:[["耐火等级","待项目确认"],["防火分区","待项目确认"],["疏散设施","待项目确认"]]},
+    energy: {title:"节能与绿色建筑", icon:"table", attachment:"围护构造索引表", columns:["部位","做法／计算文件"], rows:[["外墙","待项目确认"],["屋面","待项目确认"],["外窗","待项目确认"]]},
+    environment: {title:"室内环境污染控制专篇", icon:"table", optional:true, attachment:"室内环境控制表", columns:["项目","范围及做法","核对资料"],
+      rows:[["工程分类","按房间功能核定","房间表及建筑平面"],["场地与土壤氡","按场地和工程条件判定","勘察及适用检测资料"],["材料污染物控制","按材料品种和用途确定","检测报告及复验记录"],["运行与竣工检测","按工程类别确认","通风图纸、检测记录"]]}
+  };
+  for (const [key, chapter] of Object.entries(chapters)) {
+    chapter.text = defaultSpecificationText[key];
+    chapter.attachmentToken = chapter.attachment;
+  }
+  const combustionTable = {
+    attachment:"材料的燃烧性能表", columns:["部位","材料或构造","燃烧性能等级","确认依据"],
+    rows:[["顶棚及吊顶","待选","待确认","材料及专项图"],["墙面及地面","待选","待确认","装修做法表"],["围护保温系统","待选","待确认","节能与防火资料"]]
+  };
+  const specialtyTokens = new Map([["防水设计专篇","water"],["无障碍设计专篇","access"],["室内环境污染控制专篇","environment"]]);
+  const templateTokens = [
+    ["规范条文","规范条文"], ["防水专篇","防水设计专篇"], ["无障碍专篇","无障碍设计专篇"],
+    ["污染控制专篇","室内环境污染控制专篇"], ["项目名称","工程名称"], ["出图范围","出图范围"],
+    ["地上层数","地上层数"], ["建筑高度","建筑高度"], ["防水概况","防水概况"],
+    ["防水做法表","防水做法表"], ["无障碍图例","无障碍图例"], ["材料燃烧性能表","材料的燃烧性能表"]
+  ];
+  const blockTokens = new Set(["规范条文","防水做法表","无障碍图例","材料的燃烧性能表",...specialtyTokens.keys()]);
+  const specialtyKeys = new Set(specialtyTokens.values());
+  const standards = [
+    {code:"GB 55031-2022", name:"民用建筑通用规范"},
+    {code:"GB 55037-2022", name:"建筑防火通用规范"},
+    {code:"GB 55030-2022", name:"建筑与市政工程防水通用规范"},
+    {code:"GB 55019-2021", name:"建筑与市政工程无障碍通用规范"},
+    {code:"GB 55015-2021", name:"建筑节能与可再生能源利用通用规范"},
+    {code:"GB 55016-2021", name:"建筑环境通用规范"},
+    {code:"GB 50325-2020", name:"民用建筑工程室内环境污染控制标准"},
+    {code:"GB 55038-2025", name:"住宅项目规范", template:"residential"}
+  ];
+  const scopeValues = {
+    b1: {storeys:"12",height:"36.00 m",source:"1#楼正式模型"},
+    b2: {storeys:"8",height:"24.00 m",source:"2#楼正式模型"},
+    all: {storeys:"",height:"",source:"按需填写"},
+    manual: {storeys:"",height:"",source:"手工填写"}
+  };
+  const overrides = new Map();
+  let currentStep = "setup";
+  let currentChapter = "basis";
+  let page = 1;
+  let scope = "b1";
+  let currentView = "spec";
+  let confirmedStandards = [];
+  let standardsConfirmed = false;
+  let chosenLegend = [];
+  let draftTemplate = null;
+  let previewPages = [];
+  let committedRich = byId("richText").innerHTML;
+
+  const activeStandards = () => standards.filter(standard => !standard.template || standard.template === byId("template").value);
+
+  function resolveFields(text) {
+    const fields = {
+      工程名称: byId("projectName").value,
+      地上层数: byId("storeys").value,
+      建筑高度: byId("height").value,
+      出图范围: byId("scopeLabel").textContent,
+      防水概况: byId("waterProfile").value,
+      规范条文: standards.filter(entry => standardsConfirmed && confirmedStandards.includes(entry.code))
+        .map(entry => entry.name + " " + entry.code).join("；")
+    };
+    return text.replace(/\{\{([^{}]+)\}\}/g, (_, name) => fields[name] || "〔" + name + "待确认〕");
+  }
+  function showStandards() {
+    const candidates = activeStandards();
+    byId("templateSummary").textContent = Object.keys(chapters).length + " 个章节 · " + candidates.length + " 项国家规范候选 · 指标、防水、防火等专业表";
+    byId("basisList").replaceChildren(...candidates.map(standard => {
+      const label = document.createElement("label");
+      label.className = "checks";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = standard.code;
+      checkbox.checked = !standardsConfirmed || confirmedStandards.includes(standard.code);
+      checkbox.onchange = () => {
+        standardsConfirmed = false;
+        byId("basisStatus").textContent = "选择已修改，请重新确认。";
+      };
+      label.append(checkbox, standard.code + "　" + standard.name);
+      return label;
+    }));
+    byId("basisStatus").textContent = standardsConfirmed ? "已确认 " + confirmedStandards.length + " 项，随说明出图。" : "待确认，当前仅显示候选。";
+  }
+
+  function mark(group, picked) {
+    document.querySelectorAll("[data-" + group + "]").forEach(button => {
+      button.setAttribute("aria-current", String(button.dataset[group] === picked));
+    });
+  }
+  function openDialog(title, notes, action, callback) {
+    byId("modalTitle").textContent = title;
+    byId("modalBody").replaceChildren(...notes.map(note => {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = note;
+      return p;
+    }));
+    byId("modalConfirm").textContent = action;
+    byId("modalConfirm").disabled = false;
+    byId("modalConfirm").onclick = () => { byId("modal").close(); if (callback) callback(); };
+    byId("modal").showModal();
+  }
+  function updateScope() {
+    const manual = scope === "manual";
+    const model = scopeValues[scope];
+    byId("scopeLabel").textContent = byId("scope").selectedOptions[0].textContent;
+    const defaults = {projectName:manual ? "" : "青禾社区", owner:manual ? "" : "青禾建设", storeys:model.storeys, height:model.height};
+    const sources = {projectName:manual ? "手工填写" : "项目管理", owner:manual ? "手工填写" : "项目管理", storeys:model.source, height:model.source};
+    for (const field of Object.keys(defaults)) {
+      const override = overrides.get(scope + field);
+      byId(field).value = override ?? defaults[field];
+      byId(field.replace("Name","") + "Source").textContent = override === undefined ? sources[field] : "本说明覆盖";
+    }
+  }
+  function showChapter(name) {
+    currentChapter = name;
+    const chapter = chapters[name];
+    mark("chapter", name);
+    byId("chapterTitle").textContent = chapter.title;
+    byId("bodyText").value = chapter.text;
+    byId("includeRow").hidden = !chapter.optional;
+    byId("include").checked = chapter.enabled !== false;
+    byId("attachmentName").textContent = chapter.attachment || "未添加附表";
+    byId("previewAttachment").hidden = !chapter.attachment;
+    byId("previewCombustion").hidden = name !== "fire";
+    byId("waterProfileRow").hidden = name !== "water";
+    byId("previewLegend").hidden = name !== "access";
+    byId("legendStatus").hidden = name !== "access" || !byId("legendStatus").textContent;
+    byId("basisPanel").hidden = name !== "basis";
+    byId("chapterStatus").textContent = chapter.enabled === false ? "已从本次出图排除，正文保存在草稿中。" : "正文按可读字号编辑，纸面效果在排版页查看。";
+  }
+  function attachmentPreview(chapter) {
+    const table = document.createElement("table");
+    table.className = "attachment-table";
+    const headings = table.createTHead().insertRow();
+    for (const name of chapter.columns) {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = name;
+      headings.append(cell);
+    }
+    for (const values of chapter.rows) {
+      const row = table.insertRow();
+      for (const value of values) row.insertCell().textContent = resolveFields(value);
+    }
+    return table;
+  }
+  function expandSpecialties(text, active = new Set()) {
+    return text.replace(/\{\{([^{}]+)\}\}/g, (token, name) => {
+      const key = specialtyTokens.get(name);
+      if (!key) return token;
+      const chapter = chapters[key];
+      if (chapter.enabled === false || active.has(key)) return "";
+      return "\n" + expandSpecialties(chapter.text, new Set([...active,key])) + "\n";
+    });
+  }
+  function collectPreviewPages() {
+    const active = Object.entries(chapters).filter(([,chapter]) => chapter.enabled !== false);
+    const chaptersReferenced = new Set();
+    for (const [key,chapter] of active) {
+      if (specialtyKeys.has(key)) continue;
+      for (const [name,ref] of specialtyTokens) {
+        if (key !== ref && chapter.text.includes("{{" + name + "}}")) chaptersReferenced.add(ref);
+      }
+    }
+    const attachments = new Map(Object.values(chapters).map(chapter => [chapter.attachmentToken,chapter]));
+    attachments.set(combustionTable.attachment,combustionTable);
+    const pages = [];
+    const paperCapacity = byId("frame").selectedIndex === 0 ? 1150 : 1500;
+    const lineSpacing = Number(byId("lineGap").value) || 1.4;
+    const letterHeight = Number(byId("textHeight").value) || 3.5;
+    const capacity = paperCapacity * 1.4 / lineSpacing * 3.5 / letterHeight;
+    let current = {title:"", blocks:[], size:0};
+    function addBlock(title, block, length) {
+      if (current.size && current.size + length > capacity) {
+        pages.push(current);
+        current = {title:"", blocks:[], size:0};
+      }
+      if (!current.blocks.length) current.title = title;
+      current.blocks.push(block);
+      current.size += length;
+    }
+    for (const [key,chapter] of active) {
+      if (chaptersReferenced.has(key)) continue;
+      for (const line of expandSpecialties(chapter.text,new Set([key])).split("\n")) {
+        const token = line.match(/^\{\{([^{}]+)\}\}$/)?.[1];
+        if (attachments.has(token)) {
+          const table = attachments.get(token);
+          addBlock(chapter.title,{table},(table.rows.length + 2) * 36);
+        } else {
+          const resolved = token === "无障碍图例" ? (chosenLegend.length ? "无障碍图例  " + chosenLegend.join("、") : "") : resolveFields(line);
+          if (resolved.trim()) addBlock(chapter.title,{text:resolved},resolved.length + 12);
+        }
+      }
+    }
+    if (current.blocks.length) pages.push(current);
+    return pages;
+  }
+  function renderPage() {
+    page = Math.max(1, Math.min(page, previewPages.length));
+    const current = previewPages[page - 1];
+    byId("paperIntro").textContent = current?.title || "本次无可预览的内容";
+    const paper = byId("paperFlow");
+    paper.replaceChildren(...(current?.blocks ?? []).flatMap(block => {
+      const text = document.createElement("p");
+      text.textContent = block.table?.attachment || block.text;
+      return block.table ? [text,attachmentPreview(block.table)] : [text];
+    }));
+    paper.parentElement.scrollTop = 0;
+    byId("paperProject").textContent = byId("projectName").value || "独立说明";
+    byId("paperNumber").textContent = "JZ-" + String(page).padStart(2,"0");
+    byId("paperFormat").textContent = byId("frame").value.split(" ")[0] + " · 1:100";
+    paper.style.columnCount = byId("columns").selectedIndex + 1;
+    paper.style.fontSize = (Number(byId("textHeight").value) || 3.5) * 2.25 + "px";
+    paper.style.lineHeight = byId("lineGap").value;
+    paper.style.fontFamily = byId("font").value === "宋体" ? "SimSun,serif" : "SimHei,sans-serif";
+  }
+  function refreshPreview() {
+    previewPages = collectPreviewPages();
+    const controls = byId("pageControls");
+    controls.replaceChildren(...previewPages.map((preview,index) => {
+      const button = document.createElement("button");
+      button.dataset.page = index + 1;
+      button.textContent = "第 " + (index + 1) + " 页";
+      button.title = preview.title;
+      button.onclick = () => { page = index + 1; mark("page", String(page)); renderPage(); };
+      return button;
+    }));
+    renderPage();
+    mark("page",String(page));
+    byId("status").textContent = "示意预览 " + previewPages.length + " 页 · 建筑说明.dwg" + (standardsConfirmed ? "" : " · 设计依据待确认");
+  }
+  function showStep(step) {
+    currentStep = step;
+    mark("step", step);
+    steps.forEach(name => { byId(name).hidden = name !== step; });
+    byId("next").textContent = {setup:"编辑正文",body:"预览图纸",output:"在 CAD 中放置"}[step];
+    if (step === "output") {
+      refreshPreview();
+    }
+  }
+  function showView(view) {
+    currentView = view;
+    mark("view", view);
+    byId("spec").hidden = view !== "spec";
+    byId("editors").hidden = view === "spec";
+    editorIds.forEach(name => { byId(name).hidden = name !== view; });
+    if (view === "mtext") byId("richText").focus();
+    if (view === "text" || view === "attribute") {
+      const input = byId(view).querySelector("input");
+      input.focus();
+      input.select();
+    }
+  }
+  function setAttachment(label) {
+    chapters[currentChapter].attachment = label;
+    showChapter(currentChapter);
+  }
+  function refreshTemplateText() {
+    const key = byId("templateChapter").value;
+    byId("templateText").value = draftTemplate.get(key);
+    byId("templateCharCount").textContent = byId("templateText").value.replace(/\s/g,"").length + " 字";
+    byId("templateFeedback").textContent = "";
+    for (const button of byId("templateTokens").children) {
+      button.disabled = specialtyKeys.has(key) && specialtyTokens.has(button.dataset.token);
+    }
+  }
+  function saveTemplateText() {
+    const input = byId("templateText");
+    draftTemplate.set(byId("templateChapter").value,input.value);
+    byId("templateCharCount").textContent = input.value.replace(/\s/g,"").length + " 字";
+  }
+  function insertTemplateToken(token) {
+    const input = byId("templateText");
+    const reference = "{{" + token + "}}";
+    input.setRangeText(blockTokens.has(token) ? "\n" + reference + "\n" : reference,input.selectionStart,input.selectionEnd,"end");
+    saveTemplateText();
+    input.focus();
+    byId("templateFeedback").textContent = "已插入 " + token;
+  }
+  function findTemplateText() {
+    const input = byId("templateText");
+    const query = byId("templateSearch").value.trim();
+    if (!query) return;
+    const next = input.value.indexOf(query,input.selectionEnd);
+    const found = next === -1 ? input.value.indexOf(query) : next;
+    byId("templateFeedback").textContent = found === -1 ? "正文中未找到「" + query + "」" : "已定位「" + query + "」";
+    if (found !== -1) {
+      input.focus();
+      input.setSelectionRange(found,found + query.length);
+      input.scrollTop = Math.max(0,input.scrollHeight * found / Math.max(1,input.value.length) - input.clientHeight / 4);
+    }
+  }
+  document.querySelectorAll("[data-view]").forEach(button => button.onclick = () => showView(button.dataset.view));
+  document.querySelectorAll("[data-step]").forEach(button => button.onclick = () => showStep(button.dataset.step));
+  for (const [key,chapter] of Object.entries(chapters)) {
+    const button = document.createElement("button");
+    button.className = "with-icon";
+    button.dataset.chapter = key;
+    button.dataset.icon = chapter.icon;
+    button.textContent = chapter.title;
+    button.onclick = () => showChapter(key);
+    byId("chapterList").append(button);
+    byId("templateChapter").add(new Option(chapter.title,key));
+  }
+  for (const [label,token] of templateTokens) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.dataset.token = token;
+    button.onclick = () => insertTemplateToken(token);
+    byId("templateTokens").append(button);
+  }
+  byId("scope").onchange = event => { scope = event.target.value; updateScope(); };
+  for (const field of ["projectName","owner","storeys","height"]) {
+    byId(field).oninput = event => {
+      overrides.set(scope + field, event.target.value);
+      byId(field.replace("Name","") + "Source").textContent = "本说明覆盖";
+    };
+  }
+  byId("refresh").onclick = () => { updateScope(); byId("status").textContent = "项目资料已刷新，当前说明覆盖已保留"; };
+  byId("manage").onclick = () => openDialog("项目管理", ["青禾社区 · 住宅子项目", "1#楼 · 正式模型已绑定", "2#楼 · 正式模型已绑定"], "返回建筑说明");
+  byId("advanced").onclick = () => openDialog("高级编辑", ["章节详细编辑、规范库、规则预审、版本历史与签发在此进入。"], "返回建筑说明");
+  byId("oldFile").onclick = () => openDialog("打开旧说明", ["选择 .jzsmproj 后可继续编辑已有章节、表格和项目字段。"], "返回建筑说明");
+  byId("seeDefaults").onclick = () => { showStep("body"); showChapter("basis"); };
+  byId("confirmBasis").onclick = () => {
+    const selection = [...byId("basisList").querySelectorAll("input:checked")].map(input => input.value);
+    if (!selection.length) {
+      byId("basisStatus").textContent = "请选择实际适用的依据再确认。";
+      return;
+    }
+    confirmedStandards = selection;
+    standardsConfirmed = true;
+    showStandards();
+  };
+  byId("template").onchange = () => {
+    standardsConfirmed = false;
+    showStandards();
+    byId("status").textContent = "规范候选已更新，保留现有正文与附表。";
+  };
+  byId("fromDwg").onclick = () => openDialog("从旧 DWG 建立模板", ["框选旧说明区后按栏预览正文和附件。", "可将旧工程名称替换为「工程名称」字段。", "核对章节顺序后另存为模板，原 DWG 保留。"], "使用示例模板", () => {
+    const select = byId("template");
+    const name = "住宅施工图说明 · 从 DWG 建立";
+    if (![...select.options].some(option => option.value === name)) select.add(new Option(name, name));
+    select.value = name;
+    select.onchange();
+    byId("status").textContent = "已选用从旧图建立的示例模板";
+  });
+  byId("bodyText").oninput = event => { chapters[currentChapter].text = event.target.value; };
+  byId("editTemplate").onclick = () => {
+    draftTemplate = new Map(Object.entries(chapters).map(([key,chapter]) => [key,chapter.text]));
+    byId("templateChapter").value = currentChapter;
+    byId("templateSearch").value = "";
+    refreshTemplateText();
+    byId("templateDialog").showModal();
+  };
+  byId("templateChapter").onchange = refreshTemplateText;
+  byId("templateText").oninput = saveTemplateText;
+  byId("templateFind").onclick = findTemplateText;
+  byId("templateSearch").onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); findTemplateText(); }
+  };
+  byId("resetTemplate").onclick = () => {
+    const key = byId("templateChapter").value;
+    draftTemplate.set(key,defaultSpecificationText[key]);
+    refreshTemplateText();
+    byId("templateFeedback").textContent = "已恢复本章内置正文，保存后生效。";
+  };
+  byId("cancelTemplate").onclick = () => byId("templateDialog").close();
+  byId("saveTemplate").onclick = () => {
+    for (const [key,text] of draftTemplate) chapters[key].text = text;
+    showChapter(byId("templateChapter").value);
+    byId("templateDialog").close();
+    byId("status").textContent = "已更新本次示例的模板正文";
+  };
+  byId("include").onchange = event => { chapters[currentChapter].enabled = event.target.checked; showChapter(currentChapter); };
+  byId("insertField").onclick = () => {
+    const input = byId("bodyText");
+    input.setRangeText("{{" + byId("variable").value + "}}", input.selectionStart, input.selectionEnd, "end");
+    chapters[currentChapter].text = input.value;
+    input.focus();
+  };
+  byId("nativeTable").onclick = () => setAttachment("专业表 · 项目草稿");
+  byId("previewAttachment").onclick = () => {
+    const chapter = chapters[currentChapter];
+    openDialog(chapter.attachment, [], "返回正文");
+    byId("modalBody").append(attachmentPreview(chapter));
+  };
+  byId("previewCombustion").onclick = () => {
+    openDialog(combustionTable.attachment, [], "返回正文");
+    byId("modalBody").append(attachmentPreview(combustionTable));
+  };
+  byId("previewLegend").onclick = () => {
+    openDialog("无障碍图例", ["按实际采用的设施选择图例，与平面图标识对应。"], "加入所选图例", () => {
+      chosenLegend = [...legendSelection];
+      byId("legendStatus").textContent = chosenLegend.length ? "已选择 " + chosenLegend.join("、") : "";
+      showChapter(currentChapter);
+    });
+    const legendSelection = new Set(chosenLegend);
+    for (const name of ["无障碍入口","无障碍通道","无障碍卫生间","无障碍停车位"]) {
+      const label = document.createElement("label");
+      label.className = "checks";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = name;
+      checkbox.checked = legendSelection.has(name);
+      checkbox.onchange = () => {
+        if (checkbox.checked) legendSelection.add(name);
+        else legendSelection.delete(name);
+      };
+      label.append(checkbox,name);
+      byId("modalBody").append(label);
+    }
+  };
+  byId("pickTable").onclick = () => openDialog("拾取当前图纸的附表", ["示例对象：建筑说明.dwg 内的防水做法表（CAD TABLE）。"], "确认拾取示例", () => setAttachment("防水做法表 · 当前 DWG"));
+  byId("externalTable").onclick = () => openDialog("从旧 DWG 选取附表", ["示例对象：历史项目.dwg 内的无障碍标识图块。"], "确认拾取示例", () => setAttachment("无障碍标识 · 历史项目.dwg"));
+  byId("save").onclick = () => { byId("status").textContent = "已模拟保存草稿"; };
+  for (const id of ["frame","textHeight","columns","lineGap","font"]) byId(id).onchange = refreshPreview;
+  byId("next").onclick = () => {
+    if (currentStep === "setup") return showStep("body");
+    if (currentStep === "body") return showStep("output");
+    if (!byId("projectName").value.trim()) {
+      return openDialog("需要补齐工程名称", ["请在资料页填写工程名称，再更新预览。"], "返回资料", () => { showStep("setup"); byId("projectName").focus(); });
+    }
+    if (!standardsConfirmed) {
+      return openDialog("需要确认设计依据", ["先核对当前项目采用的规范，再在 CAD 中放置。"], "返回设计依据", () => { showStep("body"); showChapter("basis"); });
+    }
+    const update = byId("placeMode").selectedIndex === 1;
+    openDialog(update ? "选择要更新的说明图纸" : "在 CAD 中指定落图位置",
+      [update ? "按所选套图检查手工修改并确认更新范围。" : "以当前预览和图框为准，在当前图上指定套图基点。", "这是设计样例，不写入 DWG。"], update ? "确认样例更新" : "确认样例放置",
+      () => { byId("status").textContent = (update ? "已模拟更新 " : "已模拟放置 ") + previewPages.length + " 页"; });
+  };
+  byId("modalCancel").onclick = () => byId("modal").close();
+  document.querySelectorAll("[data-symbol]").forEach(button => button.onclick = () => {
+    const input = byId("text").querySelector("input");
+    input.setRangeText(button.dataset.symbol, input.selectionStart, input.selectionEnd, "end");
+    input.focus();
+  });
+  document.querySelectorAll("[data-format]").forEach(button => {
+    button.onmousedown = event => event.preventDefault();
+    button.onclick = () => { byId("richText").focus(); document.execCommand(button.dataset.format); };
+  });
+  byId("findText").onclick = () => openDialog("查找正文", ["设计样例：在连续正文中查找文字并定位。"], "返回编辑");
+  document.querySelectorAll(".native").forEach(button => button.onclick = () => openDialog("切换到 CAD 原生编辑",
+    ["继续本窗口编辑可保留草稿。正式界面允许保存并切换，或放弃草稿后切换。"], "返回编辑"));
+  editorIds.forEach(id => {
+    const form = byId(id);
+    form.onsubmit = event => {
+      event.preventDefault();
+      for (const input of form.querySelectorAll("input")) input.defaultValue = input.value;
+      if (id === "mtext") committedRich = byId("richText").innerHTML;
+      byId("editStatus").textContent = "已模拟提交，可继续试用。";
+    };
+    form.onreset = () => {
+      if (id === "mtext") byId("richText").innerHTML = committedRich;
+      byId("editStatus").textContent = "已取消本轮输入。";
+    };
+  });
+  document.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229 || currentView === "spec" || byId("modal").open) return;
+    const editor = byId(currentView);
+    if (!editor.contains(document.activeElement)) return;
+    if (event.key === "Escape") { event.preventDefault(); editor.reset(); }
+    if (event.key !== "Enter") return;
+    if (event.ctrlKey && currentView !== "text") { event.preventDefault(); editor.requestSubmit(); }
+    else if (currentView === "attribute" && document.activeElement.tagName === "INPUT") {
+      event.preventDefault();
+      const inputs = [...editor.querySelectorAll("input")];
+      const nextInput = inputs[inputs.indexOf(document.activeElement) + 1];
+      (nextInput ?? editor.querySelector(".primary")).focus();
+    }
+  });
+  showStandards();
+  showChapter("basis");
+  updateScope();
+</script>
+</html>

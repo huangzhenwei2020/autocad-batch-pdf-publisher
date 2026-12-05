@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>万落建筑说明图库 · DWG 图页入库</title>
+<style>
+  :root{color-scheme:dark;--base:#0e1923;--panel:#14232f;--raise:#1a2d3c;--line:#2d4558;--text:#e8f0f7;--muted:#a0b4c4;--accent:#1397ff;--ok:#96d9b1;--warn:#ffd799}
+  *{box-sizing:border-box}body{margin:0;background:#09131c;color:var(--text);font:14px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}main{max-width:1260px;margin:auto;padding:18px 22px}p,h1,h2,h3{margin:0}h1{font-size:19px}h2{font-size:15px}h3{font-size:14px}
+  button,input,select{font:inherit;color:inherit}button,input:not([type=checkbox]),select{height:36px;border:1px solid var(--line);border-radius:5px;background:var(--raise);padding:0 10px;min-width:0}button{cursor:pointer;white-space:nowrap}button:hover,:focus-visible{outline:2px solid #7cc6fb;outline-offset:1px}button.primary{background:var(--accent);border-color:var(--accent);font-weight:700;color:#031d31}button[aria-current=true]{background:#203f55;border-color:var(--accent)}button:disabled{cursor:default;opacity:.45}input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);margin:0}input:not([type=checkbox]),select{width:100%}
+  .row,.bar,.top,.footer,.stage-title{display:flex;align-items:center;gap:8px}.top,.footer,.stage-title{justify-content:space-between}.bar,.footer,.top{flex-wrap:wrap}.muted,small{color:var(--muted)}.warn{color:var(--warn)}.ok{color:var(--ok)}.grow{flex:1;min-width:0}.stack{display:grid;gap:8px}.note{background:var(--raise);border-radius:5px;padding:8px 10px}.compact{font-size:12px}.top{padding:4px 0 12px}
+  .app{background:var(--base);border:1px solid var(--line);border-radius:8px;overflow:hidden}.nav{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:10px 12px}.context{background:var(--panel);border-block:1px solid var(--line);padding:8px 12px;min-height:52px}
+  .stage{display:grid;grid-template-columns:208px minmax(310px,1fr) 292px;gap:10px;padding:12px}.card{border:1px solid var(--line);border-radius:6px;background:var(--panel);min-width:0;padding:10px}.stage-title{margin-bottom:10px}.side{display:grid;align-content:start;gap:8px}.page-list{display:grid;gap:6px}.page-row{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:7px}.page-row button{height:auto;min-height:48px;white-space:normal;text-align:left;padding:5px 8px}.page-row button span{display:block}.context label{display:flex;align-items:center;gap:8px;white-space:nowrap}.context select{width:auto;max-width:180px}.scope-info{color:var(--muted);margin-left:auto}
+  .paper-wrap{background:#273844;display:grid;place-items:center;padding:14px;min-height:500px;border-radius:5px}.paper{color:#192831;background:#fbfcfd;width:min(100%,610px);padding:13px;min-height:375px;box-shadow:0 6px 18px #111a22}.paper-frame{border:1px solid #50616b}.paper-content{padding:12px;min-height:300px}.paper h2{font:700 19px/1.3 SimSun,serif;text-align:center;margin:0 0 11px}.paper-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.paper p{font:12px/1.55 "Microsoft YaHei UI",sans-serif;margin:4px 0}.paper h3{font:700 13px/1.45 "Microsoft YaHei UI",sans-serif;margin-top:9px}.paper table{border-collapse:collapse;width:100%;margin-top:8px;font-size:11px}.paper td{border:1px solid #82929c;padding:4px}.stamp{border-top:1px solid #50616b;display:grid;grid-template-columns:1fr 1fr auto;gap:5px;padding:5px 9px;font-size:11px}
+  .paper-wrap{position:relative}.selection-layer{position:absolute;inset:0;cursor:crosshair;touch-action:none;user-select:none;background:#14365322}.selection-box{position:absolute;pointer-events:none;border:1px solid #7bcaff;background:#168cff35}.folder-settings{border-top:1px solid var(--line);padding-top:10px}.target-path{overflow-wrap:anywhere}.top .primary{min-width:145px}
+  .paper-frame.body-only{border-color:transparent}.paper button.pick{display:inline;font:inherit;color:#124165;background:#e3f2ff;border:1px dashed #2890d6;line-height:inherit;height:auto;min-height:0;white-space:normal;padding:0 2px}.paper button.pick[aria-current=true]{background:#c0e3fd;outline:2px solid #1397ff}.paper mark{background:#fff4b7;color:#24303a;padding:0 1px}.paper .filled{background:#dbf1ff;color:#142935}.paper .sentinel{background:#ffdfab;color:#633800}
+  .bindings,.values{display:grid;gap:6px;max-height:340px;overflow:auto;padding:1px 2px 1px 1px}.entry{background:var(--raise);border:1px solid var(--line);padding:7px;border-radius:5px;min-width:0}.entry.selected{border-color:var(--accent)}.entry p{overflow-wrap:anywhere}.entry button{height:30px}.field{display:grid;gap:4px}.field span{font-size:12px;color:var(--muted)}.footer{background:var(--panel);border-top:1px solid var(--line);padding:9px 12px;position:sticky;bottom:0}.footer .bar{margin-left:auto}.capture-inputs{grid-template-columns:1fr 1fr}
+  dialog{width:min(480px,calc(100% - 24px));padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text)}dialog::backdrop{background:#08131cbc}
+  [hidden]{display:none!important}@media(max-width:980px){.stage{grid-template-columns:170px minmax(260px,1fr) 255px}}@media(max-width:760px){main{padding:8px}.stage{grid-template-columns:1fr}.page-list{grid-template-columns:repeat(auto-fit,minmax(155px,1fr))}.paper-wrap{min-height:0}.paper-grid{grid-template-columns:1fr}.paper-content{min-height:0}.scope-info{margin-left:0}}
+</style>
+<main>
+  <header class="top"><div><h1>建筑说明图库</h1><small>逐页入库与填充 · 交互设计稿</small></div><button id="startCapture" class="primary">从 CAD 框选入库</button></header>
+  <article class="app">
+    <nav class="nav" aria-label="图页操作"><button data-view="library" aria-current="true">图库选页</button><button data-view="capture">入库设置</button><button data-view="insert">插入预览</button></nav>
+    <div class="context bar" id="libraryContext"><strong>住宅施工图说明</strong><span class="scope-info">AAA 图库 · 建筑说明</span></div>
+    <div class="context bar" id="captureContext" hidden>
+      <strong>当前 CAD 图纸 · 青竹小区说明.dwg</strong>
+      <label>图框<select id="captureFrame"><option>收录原图框</option><option>仅收录说明正文</option></select></label><span class="scope-info" id="captureSummary">等待框选</span>
+    </div>
+    <div class="context bar" id="insertContext" hidden>
+      <label>工程<select id="project"><option value="qinghe">青禾社区</option><option value="mingyuan">明远居住区</option></select></label>
+      <label>楼栋<select id="building"><option value="b1">住宅子项目 · 1#楼</option><option value="b2">住宅子项目 · 2#楼</option><option value="b3">住宅子项目 · 3#楼</option></select></label>
+      <label>图框<select id="insertFrame"><option>使用页内原图框</option><option>另套已登记图框</option></select></label><span class="scope-info">目标 · 当前施工图.dwg</span>
+    </div>
+    <div class="stage">
+      <aside class="card side">
+        <div class="stage-title"><h2 id="pageHeading">选择图页</h2><button id="selectAll">全选</button></div>
+        <div id="pageList" class="page-list"></div>
+        <div class="bar" id="orderActions" aria-label="调整所选图页顺序"><button id="moveUp">上移</button><button id="moveDown">下移</button></div>
+      </aside>
+      <section class="card" aria-label="图页预览">
+        <div class="stage-title"><h2 id="paperHeading">原图预览</h2><div class="bar"><button id="reselectPage" hidden>重新框选</button><button id="toggleBefore" hidden>查看原值</button></div></div>
+        <div class="paper-wrap"><div class="paper" id="paper"></div><div class="selection-layer" id="selectionLayer" aria-hidden="true" hidden><div class="selection-box" id="selectionBox" hidden></div></div></div>
+      </section>
+      <aside class="card side" id="librarySide">
+        <div class="stage-title"><h2>图页信息</h2></div>
+        <p class="note" id="libraryDetails"></p><div id="libraryFields" class="stack"></div>
+      </aside>
+      <aside class="card side" id="captureSide" hidden>
+        <div id="capturePrompt" class="stack">
+          <h2>框选要入库的说明图页</h2>
+          <p class="note compact">在中间图面拖出选框。正式入口会回到 CAD 绘图区，框选一页后返回这里。</p>
+          <button id="confirmExampleSelection">框选示例整页</button>
+        </div>
+        <div id="captureSettings" class="stack" hidden>
+        <div class="stage-title"><h2>可编辑文字</h2><button id="pickText">拾取文字</button></div>
+        <p class="muted compact">点图上蓝色文字，选择整段或指定片段。</p>
+        <div class="stack" id="bindingEditor" hidden>
+          <p class="note compact" id="sourceText"></p>
+          <label class="field"><span>填写项目字段</span><select id="bindingField"></select></label>
+          <div class="stack capture-inputs">
+            <label class="field"><span>替换范围</span><select id="bindingRange"><option value="part">指定片段</option><option value="all">整段文字</option></select></label>
+            <label class="field"><span>原片段</span><input id="bindingPart" aria-label="原片段"></label>
+          </div>
+          <button id="bindText" class="primary">绑定到项目字段</button>
+        </div>
+        <div class="bindings" id="bindings"></div>
+        <div class="folder-settings stack">
+          <label class="field"><span>保存文件夹</span><select id="folderMode"><option value="aaa">AAA 当前文件夹</option><option value="custom">自选文件夹</option></select></label>
+          <div class="row"><p class="grow muted compact target-path" id="saveDirectory"></p><button id="chooseFolder" hidden>选择文件夹…</button></div>
+          <label class="field"><span>DWG 文件名</span><input type="text" id="dwgName" placeholder="输入图页文件名"></label>
+        </div>
+        </div>
+      </aside>
+      <aside class="card side" id="insertSide" hidden>
+        <div class="stage-title"><h2>自动填充值</h2><button id="clearOverrides">恢复项目值</button></div>
+        <p class="muted compact">修改仅用于本批插入，切换楼栋后重新取值。</p><div id="values" class="values"></div>
+      </aside>
+    </div>
+    <footer class="footer"><p id="status" role="status" class="muted"></p><div class="bar"><button id="secondary">收录图页</button><button id="primary" class="primary">预览并插入</button></div></footer>
+  </article>
+  <dialog id="placeDialog" aria-labelledby="placeTitle"><div class="stack"><h2 id="placeTitle">指定插入点</h2><p id="placeInfo"></p><div class="bar"><button id="cancelPlace">取消</button><button id="confirmPlace" class="primary">确认示例落图</button></div></div></dialog>
+  <dialog id="folderDialog" aria-labelledby="folderTitle"><div class="stack"><h2 id="folderTitle">选择保存文件夹</h2><p class="muted compact">实际插件打开 Windows 文件夹选择器。此处使用示例目录演示保存路径。</p><label class="field"><span>示例自选目录</span><input id="customDirectory" type="text" placeholder="例如 E:\公司标准图\建筑说明"></label><div class="bar"><button id="cancelFolder">取消</button><button id="confirmFolder" class="primary">使用此文件夹</button></div></div></dialog>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const fields = {
+    name:{title:"工程名称",source:"项目管理"}, owner:{title:"建设单位",source:"项目管理"},
+    building:{title:"楼栋名称",source:"出图范围"}, height:{title:"建筑高度",source:"楼栋资料"},
+    floors:{title:"地上层数",source:"楼栋资料"}, date:{title:"出图日期",source:"出图设置"}
+  };
+  const sharedObjects = () => ({
+    project:{type:"TEXT",text:"工程名称：青竹小区",hint:"青竹小区"},
+    owner:{type:"ATTRIB",text:"青竹建设",hint:"青竹建设"},
+    date:{type:"ATTRIB",text:"2025.04",hint:"2025.04"}
+  });
+  const templatePages = {
+    general:{
+      number:"建施-01", title:"建筑设计总说明（一）", objects:{
+        ...sharedObjects(), overview:{type:"MTEXT",text:"本工程为青竹小区 3#楼，地上 10 层，建筑高度 30.000 m。",hint:"青竹小区"}
+      },
+      bindings:[["project","name","青竹小区"],["owner","owner","青竹建设"],["overview","name","青竹小区"],["overview","building","3#楼"],["overview","floors","10"],["overview","height","30.000"]],
+      columns:[
+        [["一、设计依据","本图与审定的总平面及建筑平、立、剖面图配套使用。项目采用的设计任务书和规划资料见项目资料表。"],
+         ["二、项目概况","overview","建筑使用性质、耐火等级及适用范围，以本套图纸已审定的项目概况表为准。建筑与相邻楼栋的施工界面，见总平面和节点详图。"]],
+        [["三、设计标高","本图标高除有明确说明外均为建筑完成面。±0.000 对应绝对高程见总平面。楼梯、坡道和设备用房完成面与相关剖面核对。"],
+         ["四、材料及做法","楼地面、墙面及顶棚按房间选取做法编号。洞口、变形缝及不同饰面交接处按节点详图施工。"]]]
+    },
+    water:{
+      number:"建施-02", title:"防水设计专篇", objects:{
+        ...sharedObjects(), overview:{type:"MTEXT",text:"本专篇适用于青竹小区 3#楼所示屋面、外墙洞口和室内涉水部位。",hint:"青竹小区"}
+      },
+      bindings:[["project","name","青竹小区"],["owner","owner","青竹建设"],["overview","name","青竹小区"],["overview","building","3#楼"]],
+      columns:[
+        [["一、设计范围","overview","防水等级、构造层次及节点编号见防水做法表及防水详图。"],["二、屋面及平台","屋面坡向、雨水口及溢流设施见屋面平面。女儿墙泛水、出屋面管道和设备基础与防水层相接，收头按节点处理。"]],
+        [["三、室内及外墙","地漏、管根、门槛处的防水与完成面高差和排水坡向协调。外窗洞口设置与密封和窗台排水相衔接的构造。"],["四、检验与维护","施工过程中检查附加层、接缝和收头。检验资料按图中防水部位归档。"]]],
+      table:[["部位","节点索引"],["屋面","雨水口、女儿墙泛水"],["室内涉水","地漏、管根、门槛"],["外窗洞口","窗台、框边接缝"]]
+    },
+    access:{
+      number:"建施-03", title:"无障碍设计专篇", objects:{
+        ...sharedObjects(), overview:{type:"MTEXT",text:"本专篇适用于青竹小区 3#楼无障碍通行路线及配套设施。",hint:"青竹小区"}
+      },
+      bindings:[["project","name","青竹小区"],["owner","owner","青竹建设"],["overview","name","青竹小区"],["overview","building","3#楼"]],
+      columns:[
+        [["一、设计范围","overview"],["二、通行路线","场地可达点、建筑入口、公共走道及垂直交通组织成连续路线。坡道、平台及门槛高差按图标示。"]],
+        [["三、设施及标识","电梯、卫生间和停车位与无障碍通道衔接。空间净尺寸、抓杆及呼叫设施位置见无障碍详图。"],
+        ["四、图例索引","入口及路线转折点设置标识。平面、详图和设施表标示的图例名称一致。"]]],
+      table:[["图例代号","对应设施"],["WA-01","无障碍入口"],["WA-02","无障碍通道"],["WA-03","无障碍卫生间"]]
+    }
+  };
+  const projects = {
+    qinghe:{name:"青禾社区",owner:"青禾建设", b1:{height:"36.000",floors:"12"},b2:{height:"24.000",floors:"8"},b3:{}},
+    mingyuan:{name:"明远居住区",owner:"明远置业", b1:{height:"33.000",floors:"11"},b2:{height:"27.000",floors:"9"},b3:{}}
+  };
+  const initialOrder = Object.keys(templatePages);
+  const pages = structuredClone(templatePages);
+  const selected = new Set(initialOrder);
+  const order = [...initialOrder];
+  const overrides = new Map();
+  const aaaDirectory = "D:\\万落图库\\外部CAD";
+  let screen = "library";
+  let activePage = "general";
+  let activeObject = null;
+  let captureDraft = null;
+  let captureReady = false;
+  let customDirectory = "";
+  let captureNumber = 1;
+  let dragStart = null;
+  let showOld = false;
+  const chosenPages = () => order.filter(key => selected.has(key));
+  const current = () => pages[activePage];
+  const currentBindings = () => screen === "capture" ? captureDraft : current().bindings;
+  const context = () => {
+    const project = projects[byId("project").value];
+    const building = byId("building").value;
+    return {...project[building],name:project.name,owner:project.owner,building:building.slice(1)+"#楼",date:"2026.12"};
+  };
+  const valueFor = key => overrides.has(key) ? overrides.get(key) : context()[key] || "";
+  const make = (tag,text,klass) => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (klass) node.className = klass;
+    return node;
+  };
+  function note(text, state="muted") {
+    const status = byId("status");
+    status.textContent = text;
+    status.className = state;
+  }
+  function currentDirectory() {
+    return byId("folderMode").value === "aaa" ? aaaDirectory : customDirectory;
+  }
+  function captureTarget() {
+    const name = byId("dwgName").value.trim().replace(/\.dwg$/i,"");
+    const directory = currentDirectory();
+    if (!name || !directory || /[\\/:*?"<>|]/.test(name) || /[. ]$/.test(name)) return "";
+    const separator = directory.includes("\\") ? "\\" : "/";
+    return directory.replace(/[\\/]+$/,"") + separator + name + ".dwg";
+  }
+  function showCaptureTarget() {
+    const directory = currentDirectory();
+    const target = captureTarget();
+    byId("saveDirectory").textContent = directory || "还未选择文件夹";
+    byId("chooseFolder").hidden = byId("folderMode").value !== "custom";
+    byId("primary").disabled = !captureReady || !target;
+    if (captureReady) note(target ? "将保存为 " + target : "请选择保存文件夹并填写有效的 DWG 文件名。",target ? "muted target-path" : "warn");
+  }
+  function chooseSampleRange() {
+    captureReady = false;
+    activeObject = null;
+    dragStart = null;
+    byId("selectionBox").hidden = true;
+    byId("captureSummary").textContent = "等待框选";
+    byId("paperHeading").textContent = "当前 CAD 图纸 · 框选一页";
+    note("在图面拖出选框，选好后配置文件夹和可编辑文字。");
+    render();
+  }
+  function acceptSampleRange() {
+    captureReady = true;
+    dragStart = null;
+    byId("selectionBox").hidden = true;
+    byId("dwgName").value = current().title;
+    byId("captureSummary").textContent = "已框选 1 页 · A2 · 左下角基点";
+    byId("paperHeading").textContent = "框选结果 · 整页预览";
+    render();
+  }
+  function pageButtons() {
+    const keys = screen === "insert" ? chosenPages() : order;
+    byId("pageList").replaceChildren(...keys.map(key => {
+      const page = pages[key];
+      const row = make("div",null,"page-row");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = selected.has(key);
+      check.setAttribute("aria-label","勾选 " + page.title);
+      check.hidden = screen !== "library";
+      check.onchange = () => {
+        if (check.checked) selected.add(key);
+        else selected.delete(key);
+        note("已选 " + selected.size + " 页");
+        byId("primary").disabled = selected.size === 0;
+      };
+      const button = make("button");
+      button.append(make("span",page.number,"muted compact"),make("span",page.title));
+      button.setAttribute("aria-current",String(activePage === key));
+      button.onclick = () => {
+        if (key === activePage) return;
+        if (screen === "capture" && captureDraft.length) {
+          note("当前页有未保存的绑定，请保存图页或取消收录。","warn");
+          return;
+        }
+        activePage = key;
+        activeObject = null;
+        if (screen === "capture") {
+          captureDraft = [];
+          chooseSampleRange();
+          return;
+        }
+        render();
+      };
+      row.append(check,button);
+      return row;
+    }));
+  }
+  function selectObject(key, fragment) {
+    activeObject = key;
+    const object = current().objects[key];
+    const existing = currentBindings().find(binding => binding[0] === key && binding[2] === fragment);
+    byId("bindingEditor").hidden = false;
+    byId("sourceText").textContent = object.type + " · " + object.text;
+    byId("bindingField").value = existing?.[1] || "name";
+    byId("bindingRange").value = fragment === object.text ? "all" : "part";
+    byId("bindingPart").value = fragment || object.hint;
+    byId("bindingPart").disabled = byId("bindingRange").value === "all";
+    renderPaper();
+    renderSidebar();
+  }
+  function renderedObject(key) {
+    const object = current().objects[key];
+    if (screen === "capture" && captureReady) {
+      const pick = make("button",object.text,"pick");
+      pick.setAttribute("aria-current",String(activeObject === key));
+      pick.onclick = () => selectObject(key,object.hint);
+      return pick;
+    }
+    if (screen !== "insert" || showOld) return document.createTextNode(object.text);
+    const result = document.createDocumentFragment();
+    const matches = currentBindings().filter(binding => binding[0] === key)
+      .map(([,field,fragment]) => ({field,fragment,index:object.text.indexOf(fragment)}))
+      .filter(match => match.index >= 0).sort((a,b) => a.index - b.index);
+    let at = 0;
+    for (const {field,fragment,index} of matches) {
+      if (index < at) continue;
+      result.append(object.text.slice(at,index),make("mark",valueFor(field) || "〔待补" + fields[field].title + "〕",valueFor(field) ? "filled" : "sentinel"));
+      at = index + fragment.length;
+    }
+    result.append(object.text.slice(at));
+    return result;
+  }
+  function renderPaper() {
+    const frame = make("div",null,"paper-frame");
+    const newFrame = screen === "insert" && byId("insertFrame").selectedIndex === 1 && !showOld;
+    const withFrame = newFrame || (screen === "capture" ? byId("captureFrame").selectedIndex === 0 : current().frame !== false);
+    frame.classList.toggle("body-only",!withFrame);
+    const content = make("div",null,"paper-content");
+    content.append(make("h2",current().title));
+    const project = make("p");
+    project.append(renderedObject("project"));
+    content.append(project);
+    const columns = make("div",null,"paper-grid");
+    for (const groups of current().columns) {
+      const column = make("div");
+      for (const [heading,...paragraphs] of groups) {
+        column.append(make("h3",heading));
+        for (const paragraph of paragraphs) {
+          const block = make("p");
+          block.append(current().objects[paragraph] ? renderedObject(paragraph) : document.createTextNode(paragraph));
+          column.append(block);
+        }
+      }
+      columns.append(column);
+    }
+    content.append(columns);
+    if (current().table) {
+      const table = make("table");
+      for (const cells of current().table) {
+        const row = table.insertRow();
+        for (const cell of cells) row.insertCell().textContent = cell;
+      }
+      content.append(table);
+    }
+    frame.append(content);
+    if (withFrame) {
+      const stamp = make("div",null,"stamp");
+      const owner = make("div");
+      const date = make("div");
+      owner.append("建设单位　",newFrame ? valueFor("owner") || "待补" : renderedObject("owner"));
+      date.append("日期　",newFrame ? valueFor("date") || "待补" : renderedObject("date"));
+      stamp.append(owner,date,make("span",current().number));
+      frame.append(stamp);
+    }
+    byId("paper").replaceChildren(frame);
+  }
+  function mappingList() {
+    return currentBindings().map(([key,field,fragment]) => {
+      const entry = make("div",null,"entry" + (activeObject === key ? " selected" : ""));
+      const line = make("p",current().objects[key].type + "　" + fields[field].title);
+      const value = make("p",fragment + " → " + fields[field].title,"muted compact");
+      entry.append(line,value);
+      if (screen === "capture") {
+        const locate = make("button","定位");
+        locate.onclick = () => selectObject(key,fragment);
+        const remove = make("button","取消绑定");
+        remove.onclick = () => {
+          captureDraft = captureDraft.filter(binding => !(binding[0] === key && binding[2] === fragment));
+          note("已取消该处绑定，保存图页后生效");
+          render();
+        };
+        const controls = make("div",null,"bar");
+        controls.append(locate,remove);
+        entry.append(controls);
+      }
+      return entry;
+    });
+  }
+  function renderSidebar() {
+    if (screen === "library") {
+      byId("libraryDetails").textContent = current().number + " · A2 横向 · " + (current().frame === false ? "仅正文" : "原图框") + (current().savedPath ? " · " + current().savedPath : "");
+      byId("libraryFields").replaceChildren(...mappingList());
+    } else if (screen === "capture") {
+      byId("capturePrompt").hidden = captureReady;
+      byId("captureSettings").hidden = !captureReady;
+      byId("selectionLayer").hidden = captureReady;
+      byId("bindingEditor").hidden = !activeObject;
+      byId("bindings").replaceChildren(...mappingList());
+      showCaptureTarget();
+    } else {
+      const usedKeys = [...new Set(currentBindings().map(binding => binding[1]))];
+      byId("values").replaceChildren(...usedKeys.map(key => {
+        const field = fields[key];
+        const label = make("label",null,"field entry");
+        const input = document.createElement("input");
+        input.value = valueFor(key);
+        input.placeholder = "待补" + field.title;
+        input.setAttribute("aria-label",field.title+"本次值");
+        const old = [...new Set(currentBindings().filter(binding => binding[1] === key).map(binding => binding[2]))].join("、");
+        const hint = make("p",null,"muted compact");
+        const updateHint = () => {
+          hint.textContent = "原值 " + old + " · " + (overrides.has(key) ? "本次手填" : field.source);
+          hint.className = valueFor(key) ? "muted compact" : "warn compact";
+        };
+        input.oninput = () => {
+          overrides.set(key,input.value);
+          updateHint();
+          renderPaper();
+          updatePlacement();
+        };
+        updateHint();
+        label.append(make("span",field.title),input,hint);
+        return label;
+      }));
+    }
+  }
+  function missingValues() {
+    return [...new Set(chosenPages().flatMap(key => pages[key].bindings.map(binding => binding[1])))].filter(key => !valueFor(key).trim());
+  }
+  function updatePlacement() {
+    const missing = missingValues();
+    byId("primary").disabled = missing.length > 0;
+    note(missing.length ? "待补：" + missing.map(key => fields[key].title).join("、") : "已填充 " + chosenPages().length + " 页，核对后可插入。",missing.length ? "warn" : "ok");
+  }
+  function render() {
+    pageButtons();
+    renderPaper();
+    renderSidebar();
+    if (screen === "insert") updatePlacement();
+  }
+  function screenTo(next) {
+    if (next === "insert" && !selected.size) return;
+    if (screen === "capture" && next === screen) return;
+    if (screen === "capture" && captureDraft.length) {
+      note("请先保存图页或取消收录。","warn");
+      return;
+    }
+    screen = next;
+    activeObject = null;
+    showOld = false;
+    if (screen === "capture") {
+      captureDraft = [];
+      captureReady = false;
+      byId("captureFrame").selectedIndex = current().frame === false ? 1 : 0;
+      byId("folderMode").value = "aaa";
+    }
+    if (screen === "insert" && !selected.has(activePage)) activePage = chosenPages()[0];
+    for (const name of ["library","capture","insert"]) {
+      byId(name+"Context").hidden = name !== screen;
+      byId(name+"Side").hidden = name !== screen;
+      document.querySelector('[data-view="'+name+'"]').setAttribute("aria-current",String(name === screen));
+    }
+    const labels = {
+      library:["选择图页","原图预览","收录图页","预览并插入"],
+      capture:["来源图页","当前 CAD 图纸 · 框选一页","取消收录","保存 DWG 并入库"],
+      insert:["插入图页","填写后预览","返回图库","在 CAD 中放置"]
+    };
+    const [list,paper,secondary,primary] = labels[screen];
+    byId("pageHeading").textContent = list;
+    byId("paperHeading").textContent = paper;
+    byId("secondary").textContent = secondary;
+    byId("primary").textContent = primary;
+    byId("primary").disabled = (screen === "library" && !selected.size) || screen === "capture";
+    byId("secondary").hidden = screen === "library";
+    byId("selectAll").hidden = byId("orderActions").hidden = screen !== "library";
+    byId("toggleBefore").hidden = screen !== "insert";
+    byId("reselectPage").hidden = screen !== "capture";
+    byId("selectionLayer").hidden = screen !== "capture";
+    byId("toggleBefore").textContent = "查看原值";
+    note(screen === "capture" ? "点选本页文字，设置对应项目字段。" : "已选 " + selected.size + " 页");
+    if (screen === "capture") chooseSampleRange();
+    else render();
+  }
+  for (const [key,field] of Object.entries(fields)) byId("bindingField").add(new Option(field.title,key));
+  document.querySelectorAll("[data-view]").forEach(button => button.onclick = () => screenTo(button.dataset.view));
+  byId("startCapture").onclick = () => screen === "capture" ? chooseSampleRange() : screenTo("capture");
+  byId("reselectPage").onclick = chooseSampleRange;
+  byId("confirmExampleSelection").onclick = acceptSampleRange;
+  const selectionLayer = byId("selectionLayer");
+  function pointInSelection(event) {
+    const bounds = selectionLayer.getBoundingClientRect();
+    return {
+      x:Math.min(bounds.width,Math.max(0,event.clientX-bounds.left)),
+      y:Math.min(bounds.height,Math.max(0,event.clientY-bounds.top))
+    };
+  }
+  selectionLayer.onpointerdown = event => {
+    if (event.button !== 0 || captureReady) return;
+    dragStart = pointInSelection(event);
+    selectionLayer.setPointerCapture(event.pointerId);
+    const box = byId("selectionBox");
+    box.hidden = false;
+    Object.assign(box.style,{left:dragStart.x+"px",top:dragStart.y+"px",width:"0px",height:"0px"});
+  };
+  selectionLayer.onpointermove = event => {
+    if (!dragStart) return;
+    const at = pointInSelection(event);
+    Object.assign(byId("selectionBox").style,{
+      left:Math.min(at.x,dragStart.x)+"px",top:Math.min(at.y,dragStart.y)+"px",
+      width:Math.abs(at.x-dragStart.x)+"px",height:Math.abs(at.y-dragStart.y)+"px"
+    });
+  };
+  selectionLayer.onpointerup = event => {
+    if (!dragStart) return;
+    const at = pointInSelection(event);
+    const valid = Math.abs(at.x-dragStart.x) >= 20 && Math.abs(at.y-dragStart.y) >= 20;
+    if (valid) acceptSampleRange();
+    else {
+      dragStart = null;
+      byId("selectionBox").hidden = true;
+      note("拖出一个矩形，框住要收录的图页。","warn");
+    }
+  };
+  selectionLayer.onpointercancel = () => { dragStart = null; byId("selectionBox").hidden = true; };
+  function browseFolder() {
+    byId("customDirectory").value = customDirectory || "E:\\公司标准图\\建筑说明";
+    byId("folderDialog").showModal();
+  }
+  byId("folderMode").onchange = () => {
+    showCaptureTarget();
+    if (byId("folderMode").value === "custom" && !customDirectory) browseFolder();
+  };
+  byId("dwgName").oninput = showCaptureTarget;
+  byId("chooseFolder").onclick = browseFolder;
+  byId("cancelFolder").onclick = () => byId("folderDialog").close();
+  byId("folderDialog").onclose = () => {
+    if (!customDirectory) byId("folderMode").value = "aaa";
+    showCaptureTarget();
+  };
+  byId("confirmFolder").onclick = () => {
+    const path = byId("customDirectory").value.trim();
+    if (!path) return;
+    customDirectory = path;
+    byId("folderDialog").close();
+  };
+  byId("selectAll").onclick = () => { order.forEach(key => selected.add(key)); screenTo("library"); };
+  function shiftPage(change) {
+    const from = order.indexOf(activePage);
+    const to = from + change;
+    if (to < 0 || to >= order.length) return;
+    [order[from],order[to]] = [order[to],order[from]];
+    pageButtons();
+    note("已调整出图页序");
+  }
+  byId("moveUp").onclick = () => shiftPage(-1);
+  byId("moveDown").onclick = () => shiftPage(1);
+  byId("captureFrame").onchange = renderPaper;
+  byId("insertFrame").onchange = renderPaper;
+  byId("pickText").onclick = () => selectObject("overview",current().objects.overview.hint);
+  byId("bindingRange").onchange = () => {
+    byId("bindingPart").disabled = byId("bindingRange").value === "all";
+    if (!byId("bindingPart").disabled) byId("bindingPart").focus();
+  };
+  byId("bindText").onclick = () => {
+    if (!activeObject) return;
+    const original = current().objects[activeObject].text;
+    const range = byId("bindingRange").value;
+    const fragment = range === "all" ? original : byId("bindingPart").value.trim();
+    const match = original.indexOf(fragment);
+    if (!fragment || match < 0 || original.indexOf(fragment,match+fragment.length) >= 0) {
+      note("请输入原文字中可唯一定位的片段。","warn");
+      return;
+    }
+    const overlaps = captureDraft.some(([key,,other]) => key === activeObject && other !== fragment &&
+      original.indexOf(other) < match + fragment.length && match < original.indexOf(other) + other.length);
+    if (overlaps && range !== "all") {
+      note("这个片段和已有绑定重叠，请先移除相应绑定。","warn");
+      return;
+    }
+    captureDraft = captureDraft.filter(([key,,old]) => key !== activeObject || (range !== "all" && old !== fragment));
+    captureDraft.push([activeObject,byId("bindingField").value,fragment]);
+    renderSidebar();
+    note("已登记本条绑定，请保存图页。","ok");
+  };
+  byId("toggleBefore").onclick = () => {
+    showOld = !showOld;
+    byId("paperHeading").textContent = showOld ? "原图预览" : "填写后预览";
+    byId("toggleBefore").textContent = showOld ? "查看填充结果" : "查看原值";
+    renderPaper();
+  };
+  for (const id of ["project","building"]) byId(id).onchange = () => { overrides.clear(); showOld = false; byId("toggleBefore").textContent = "查看原值"; byId("paperHeading").textContent = "填写后预览"; render(); };
+  byId("clearOverrides").onclick = () => { overrides.clear(); render(); };
+  byId("secondary").onclick = () => {
+    if (screen === "capture") captureDraft = [];
+    screenTo("library");
+  };
+  byId("primary").onclick = () => {
+    if (screen === "library") screenTo("insert");
+    else if (screen === "capture") {
+      const target = captureTarget();
+      if (!captureReady || !target) return;
+      if (Object.values(pages).some(page => page.savedPath?.toLowerCase() === target.toLowerCase())) {
+        note("已有同名 DWG，请另取文件名或更换保存文件夹。","warn");
+        return;
+      }
+      if (byId("captureFrame").selectedIndex !== 0) {
+        captureDraft = captureDraft.filter(([key]) => key !== "owner" && key !== "date");
+      }
+      const key = "capture-" + captureNumber++;
+      const capturedPage = structuredClone(current());
+      capturedPage.bindings = structuredClone(captureDraft);
+      capturedPage.frame = byId("captureFrame").selectedIndex === 0;
+      capturedPage.title = byId("dwgName").value.trim().replace(/\.dwg$/i,"");
+      capturedPage.savedPath = target;
+      pages[key] = capturedPage;
+      order.push(key);
+      selected.add(key);
+      activePage = key;
+      captureDraft = [];
+      screenTo("library");
+      note("已模拟保存 " + target + " · " + capturedPage.bindings.length + " 处文字绑定","ok target-path");
+    } else if (!missingValues().length) {
+      const summary = context().name + " · " + context().building + " · " + chosenPages().map(key => pages[key].number).join("、");
+      byId("placeInfo").textContent = summary + "。正式操作在当前 DWG 中点取基点，样例仅展示流程。";
+      byId("placeDialog").showModal();
+    }
+  };
+  byId("cancelPlace").onclick = () => byId("placeDialog").close();
+  byId("confirmPlace").onclick = () => {
+    byId("placeDialog").close();
+    note("已模拟插入 " + chosenPages().length + " 页 · " + context().name + " · " + context().building,"ok");
+  };
+  document.addEventListener("keydown",event => {
+    if (event.key !== "Escape" || screen !== "capture" || captureReady || byId("folderDialog").open) return;
+    dragStart = null;
+    captureDraft = [];
+    screenTo("library");
+  });
+  screenTo("library");
+</script>
+</html>
